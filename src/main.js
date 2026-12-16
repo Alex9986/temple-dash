@@ -18,12 +18,17 @@ import {
   SLIDE_TIME,
   MAGNET_TIME,
   SHIELD_TIME,
+  COOP_DOWN_TIME,
+  COOP_RESPAWN_INVULN,
+  COOP_DOWN_PENALTY,
   speedAtDistance,
+  distanceAtElapsed,
   MAX_SPEED,
   clamp,
   damp,
   angleDelta,
 } from './config.js';
+import { LanClient, paletteFor, sanitizeRoomCode } from './online.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -291,10 +296,14 @@ const G = {
   lastDistance: 0,
   lastCoins: 0,
   isNewBest: false,
+  alive: true,
+  downT: 0,
+  coopHits: 0,
 };
 
 let mode = 'title';
 let time = 0;
+let coopElapsed = 0;
 let camHeading = 0;
 let runnerHeading = 0;
 let shakeT = 0;
@@ -310,6 +319,22 @@ const desiredCam = new THREE.Vector3();
 const torchPos = new THREE.Vector3();
 const v1 = new THREE.Vector3();
 const sunOffset = new THREE.Vector3();
+const remotePos = new THREE.Vector3();
+const remoteAnchor = new THREE.Vector3();
+
+/** LAN co-op session. `roundSeed` is non-null from countdown through results. */
+const online = {
+  client: null,
+  selfId: null,
+  room: null,
+  lanUrls: [],
+  remotes: new Map(),
+  roundSeed: null,
+  lastProgressSent: 0,
+  lastCountdown: null,
+  busy: false,
+  lastRoomCode: '',
+};
 
 // DOM refs
 const hud = $('hud');
@@ -328,7 +353,42 @@ const shieldTimeEl = $('shieldTime');
 const toastEl = $('toast');
 const hintEl = $('hint');
 const muteBtn = $('muteBtn');
+const pauseBtn = $('pauseBtn');
 const newBestEl = $('newBest');
+const remoteLabels = $('remoteLabels');
+const coopPanel = $('coopPanel');
+const coopTimerEl = $('coopTimer');
+const coopTeamScoreEl = $('coopTeamScore');
+const coopRankEl = $('coopRank');
+const coopCountdown = $('coopCountdown');
+const coopCountdownNum = $('coopCountdownNum');
+const lobbyScreen = $('lobbyScreen');
+const lobbyEntry = $('lobbyEntry');
+const lobbyRoom = $('lobbyRoom');
+const lobbyEntryTitle = $('lobbyEntryTitle');
+const lobbyEntrySub = $('lobbyEntrySub');
+const lobbyEntryNotice = $('lobbyEntryNotice');
+const lobbyRoomNotice = $('lobbyRoomNotice');
+const lobbyConnectStatus = $('lobbyConnectStatus');
+const playerNameInput = $('playerName');
+const roomCodeInput = $('roomCodeInput');
+const createRoomBtn = $('createRoomBtn');
+const joinRoomBtn = $('joinRoomBtn');
+const startCoopBtn = $('startCoopBtn');
+const lobbyWaitHost = $('lobbyWaitHost');
+const lobbyPlayersEl = $('lobbyPlayers');
+const lobbyRoomCodeEl = $('lobbyRoomCode');
+const lobbyPlayerCountEl = $('lobbyPlayerCount');
+const lobbyRoundText = $('lobbyRoundText');
+const inviteLinkInput = $('inviteLink');
+const copyInviteBtn = $('copyInviteBtn');
+const coopResultScreen = $('coopResultScreen');
+const coopResultNotice = $('coopResultNotice');
+const coopResultList = $('coopResultList');
+const coopResultTeam = $('coopResultTeam');
+const coopWinner = $('coopWinner');
+const coopRematchBtn = $('coopRematchBtn');
+const coopWaitHost = $('coopWaitHost');
 
 const REASONS = {
   low: '被横木绊倒了',
@@ -351,7 +411,8 @@ function baseFov() {
 }
 
 function readScore() {
-  return Math.floor(G.s) + G.coins * 10;
+  const base = Math.floor(G.s) + G.coins * 10;
+  return online.roundSeed === null ? base : Math.max(0, base - G.coopHits * COOP_DOWN_PENALTY);
 }
 
 function saveBest(value) {
@@ -386,7 +447,15 @@ function showTitle() {
   titleScreen.classList.remove('hidden');
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
+  lobbyScreen.classList.add('hidden');
+  coopResultScreen.classList.add('hidden');
+  coopCountdown.classList.add('hidden');
   hud.classList.add('hidden');
+  pauseBtn.classList.remove('hidden');
+  document.body.classList.remove('coop-mode');
+  clearRemoteRunners();
+  runner.setColors(null);
+  runner.setGhost(false);
 }
 
 function updateMuteUi() {
@@ -396,12 +465,12 @@ function updateMuteUi() {
 
 // ------------------------------------------------------------------ run setup
 
-function resetRunState() {
-  world.reset();
+function resetRunState(seed = null, startLane = 0) {
+  world.reset(seed);
   G.s = 0;
   G.secIndex = 0;
-  G.targetLane = 0;
-  G.laneValue = 0;
+  G.targetLane = startLane;
+  G.laneValue = startLane;
   G.y = 0;
   G.vy = 0;
   G.grounded = true;
@@ -421,19 +490,28 @@ function resetRunState() {
   G.lastDistance = 0;
   G.lastCoins = 0;
   G.isNewBest = false;
+  G.alive = true;
+  G.downT = 0;
+  G.coopHits = 0;
 
   world.ensureAhead(0, 200);
-  renderPos.set(0, 0, 0);
+  world.lanePointAt(0, startLane, pathPos);
+  renderPos.copy(pathPos);
   camHeading = 0;
   runnerHeading = 0;
 
-  runner.root.position.set(0, 0, 0);
+  runner.root.position.set(renderPos.x, 0, renderPos.z);
   runner.root.rotation.y = 0;
+  runner.setGhost(false);
   runner.setShield(false);
 
-  world.pointAt(7, v1);
+  world.lanePointAt(7, startLane, v1);
   camLook.set(v1.x, v1.y + 1.35, v1.z);
-  camera.position.set(-Math.sin(camHeading) * 8.8, 4.15, Math.cos(camHeading) * 8.8);
+  camera.position.set(
+    renderPos.x - Math.sin(camHeading) * 8.8,
+    4.15,
+    renderPos.z + Math.cos(camHeading) * 8.8,
+  );
   camera.fov = baseFov();
   camera.lookAt(camLook);
   camera.updateProjectionMatrix();
@@ -449,6 +527,8 @@ function resetRunState() {
 }
 
 function startRun() {
+  if (online.client) return;
+  online.roundSeed = null;
   audio.ensure();
   resetRunState();
   mode = 'playing';
@@ -457,6 +537,7 @@ function startRun() {
   pauseScreen.classList.add('hidden');
   hud.classList.remove('hidden');
   clearTimeout(hintTimer);
+  hintEl.classList.remove('hidden', 'fade');
   hintTimer = setTimeout(() => hintEl.classList.add('fade'), 7000);
   audio.start();
 }
@@ -483,6 +564,369 @@ function endRunToOver() {
       if (mode === 'gameover') audio.record();
     }, 550);
   }
+}
+
+// ===================================================================== LAN co-op
+
+function setNotice(el, message) {
+  el.textContent = message || '';
+  el.classList.toggle('hidden', !message);
+}
+
+function showTitleNotice(message = '') {
+  setNotice($('titleNotice'), message);
+}
+
+function fmtClock(totalSeconds) {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function roundDurationLabel(ms) {
+  return ms % 60_000 === 0 ? `${Math.round(ms / 60_000)} 分钟` : `${Math.round(ms / 1000)} 秒`;
+}
+
+function savedPlayerName() {
+  try {
+    return localStorage.getItem('temple-dash-name') || '';
+  } catch {
+    return '';
+  }
+}
+
+function rememberPlayerName(name) {
+  try {
+    localStorage.setItem('temple-dash-name', name);
+  } catch {
+    /* private-mode storage can be disabled */
+  }
+}
+
+function inviteBase() {
+  const host = window.location.hostname;
+  const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  return local ? online.lanUrls[0] || window.location.origin : window.location.origin;
+}
+
+function refreshLobbyControls() {
+  const client = online.client;
+  const connected = !!client?.connected;
+  const busy = online.busy;
+  const entryVisible = !lobbyEntry.classList.contains('hidden');
+
+  if (entryVisible) {
+    playerNameInput.disabled = busy;
+    roomCodeInput.disabled = busy;
+    // Stay clickable after a failed connect: the handler retries before sending.
+    createRoomBtn.disabled = busy;
+    joinRoomBtn.disabled = busy;
+  }
+
+  const room = online.room;
+  if (room && mode === 'lobby') {
+    const isHost = room.hostId === online.selfId;
+    const readyCount = room.players.filter((p) => p.connected).length;
+    startCoopBtn.classList.toggle('hidden', !isHost);
+    lobbyWaitHost.classList.toggle('hidden', isHost);
+    startCoopBtn.disabled = busy || !connected || readyCount < 2;
+    startCoopBtn.title = readyCount < 2 ? '至少需要 2 位同事才能开始' : '';
+    copyInviteBtn.disabled = busy;
+  }
+
+  if (room && mode === 'results') {
+    const isHost = room.hostId === online.selfId;
+    const readyCount = room.players.filter((p) => p.connected).length;
+    coopRematchBtn.classList.toggle('hidden', !isHost);
+    coopWaitHost.classList.toggle('hidden', isHost);
+    coopRematchBtn.disabled = busy || !connected || readyCount < 2;
+    coopRematchBtn.title = readyCount < 2 ? '至少需要 2 位同事才能再来一局' : '';
+  }
+}
+
+function setLobbyConnectionStatus(text, kind = '') {
+  lobbyConnectStatus.textContent = text;
+  lobbyConnectStatus.classList.toggle('is-ready', kind === 'ready');
+  lobbyConnectStatus.classList.toggle('is-error', kind === 'error');
+}
+
+async function ensureLobbyConnected() {
+  const client = online.client;
+  if (!client || mode !== 'lobby') return false;
+  if (client.connected) return true;
+  if (online.busy) return false;
+  online.busy = true;
+  setLobbyConnectionStatus('正在连接主机…');
+  refreshLobbyControls();
+  try {
+    await client.connect();
+    if (online.client !== client) return false;
+    setLobbyConnectionStatus('已连接主机 · 现在可以创建或加入房间', 'ready');
+    setNotice(lobbyEntryNotice, '');
+    return true;
+  } catch {
+    if (online.client === client) {
+      setLobbyConnectionStatus('未连接到主机', 'error');
+      setNotice(
+        lobbyEntryNotice,
+        '无法连接到房主的服务器。请确认已运行 npm run lan，并且你们在同一个 WiFi；再点一次创建 / 加入即可重试。',
+      );
+    }
+    return false;
+  } finally {
+    if (online.client === client) {
+      online.busy = false;
+      refreshLobbyControls();
+    }
+  }
+}
+
+function renderLobbyEntryForInvite(code) {
+  const inviteCode = sanitizeRoomCode(code);
+  roomCodeInput.value = inviteCode;
+  createRoomBtn.hidden = !!inviteCode;
+  if (inviteCode) {
+    lobbyEntryTitle.textContent = '加入同事的房间';
+    lobbyEntrySub.textContent = `房间码 ${inviteCode} · 同一 WiFi · 电脑键盘`;
+  } else {
+    lobbyEntryTitle.textContent = '一起跑，才热闹';
+    lobbyEntrySub.textContent = '同一 WiFi · 电脑键盘 · 2–8 人 · 每局 2 分钟';
+  }
+}
+
+async function openOnlineLobby(options = {}) {
+  if (online.client) return;
+  const inviteCode = sanitizeRoomCode(options.code || online.lastRoomCode || '');
+  online.selfId = null;
+  online.room = null;
+  online.roundSeed = null;
+  online.lanUrls = [];
+  online.busy = true;
+  online.lastCountdown = null;
+  online.lastRoomCode = '';
+  coopElapsed = 0;
+  clearRemoteRunners();
+  runner.setColors(null);
+  runner.setGhost(false);
+  document.body.classList.remove('coop-mode');
+  pauseBtn.classList.remove('hidden');
+  titleScreen.classList.add('hidden');
+  overScreen.classList.add('hidden');
+  pauseScreen.classList.add('hidden');
+  coopResultScreen.classList.add('hidden');
+  coopCountdown.classList.add('hidden');
+  hud.classList.add('hidden');
+  coopPanel.classList.add('hidden');
+  remoteLabels.classList.add('hidden');
+  showTitleNotice('');
+  lobbyScreen.classList.remove('hidden');
+  lobbyEntry.classList.remove('hidden');
+  lobbyRoom.classList.add('hidden');
+  setNotice(lobbyEntryNotice, options.message || '');
+  setNotice(lobbyRoomNotice, '');
+  setNotice(coopResultNotice, '');
+  playerNameInput.value = savedPlayerName() || `探险者${Math.floor(10 + Math.random() * 90)}`;
+  renderLobbyEntryForInvite(inviteCode);
+  setLobbyConnectionStatus('正在连接主机…');
+  mode = 'lobby';
+  refreshLobbyControls();
+
+  const client = new LanClient();
+  online.client = client;
+  client.onWelcome = (msg) => {
+    if (online.client !== client) return;
+    online.selfId = msg.selfId;
+    online.lastRoomCode = msg.roomCode;
+    online.busy = false;
+  };
+  client.onRoom = (room) => {
+    if (online.client === client) handleIncomingRoom(room);
+  };
+  client.onError = (error) => {
+    if (online.client === client) handleServerError(error);
+  };
+  client.onClose = () => {
+    if (online.client !== client) return;
+    leaveOnline({
+      message: '与主机的连接断开了。请确认房主仍开着服务器，再重新进入房间。',
+      keepRoomCode: true,
+    });
+  };
+
+  try {
+    await client.connect();
+  } catch {
+    /* handled after checking that this is still the current client */
+  }
+  if (online.client !== client || online.room) return;
+  online.busy = false;
+  if (client.connected) {
+    setLobbyConnectionStatus('已连接主机 · 现在可以创建或加入房间', 'ready');
+    setNotice(lobbyEntryNotice, '');
+  } else {
+    setLobbyConnectionStatus('未连接到主机', 'error');
+    setNotice(
+      lobbyEntryNotice,
+      '无法连接到房主的服务器。请确认已运行 npm run lan，并且你们在同一个 WiFi；再点一次创建 / 加入即可重试。',
+    );
+  }
+  refreshLobbyControls();
+}
+
+function renderLobby(room) {
+  lobbyEntry.classList.add('hidden');
+  lobbyRoom.classList.remove('hidden');
+  lobbyRoomCodeEl.textContent = room.code;
+  lobbyRoundText.textContent = `${roundDurationLabel(room.durationMs)} · 一起跑`;
+  lobbyPlayerCountEl.textContent = String(room.players.length);
+  inviteLinkInput.value = `${inviteBase()}/?room=${encodeURIComponent(room.code)}`;
+
+  const selfId = online.selfId;
+  const hostId = room.hostId;
+  lobbyPlayersEl.replaceChildren();
+  for (const p of room.players) {
+    const pal = paletteFor(p.color);
+    const li = document.createElement('li');
+    li.className = `lobby-player${p.id === selfId ? ' is-self' : ''}`;
+    li.style.setProperty('--player-color', pal.shirt);
+    const avatar = document.createElement('span');
+    avatar.className = 'lobby-avatar';
+    avatar.textContent = Array.from(p.name)[0]?.toUpperCase() || '探';
+    const name = document.createElement('span');
+    name.className = 'lobby-player-name';
+    name.textContent = p.name;
+    const tags = document.createElement('span');
+    tags.className = 'lobby-player-tags';
+    if (p.id === hostId) {
+      const tag = document.createElement('span');
+      tag.className = 'lobby-tag host';
+      tag.textContent = '房主';
+      tags.append(tag);
+    }
+    if (p.id === selfId) {
+      const tag = document.createElement('span');
+      tag.className = 'lobby-tag';
+      tag.textContent = '你';
+      tags.append(tag);
+    }
+    if (!p.connected) {
+      const tag = document.createElement('span');
+      tag.className = 'lobby-tag';
+      tag.textContent = '离线';
+      tags.append(tag);
+    }
+    li.append(avatar, name, tags);
+    lobbyPlayersEl.append(li);
+  }
+  setNotice(lobbyRoomNotice, '');
+  refreshLobbyControls();
+}
+
+async function submitLobbyForm(kind) {
+  const client = online.client;
+  if (!client || online.busy || mode !== 'lobby') return;
+  const name = playerNameInput.value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  setNotice(lobbyEntryNotice, '');
+  if (!name) {
+    setNotice(lobbyEntryNotice, '请先输入一个昵称');
+    playerNameInput.focus();
+    return;
+  }
+  let code = '';
+  if (kind === 'join') {
+    code = sanitizeRoomCode(roomCodeInput.value);
+    roomCodeInput.value = code;
+    if (code.length !== 4) {
+      setNotice(lobbyEntryNotice, '请输入 4 位房间码');
+      roomCodeInput.focus();
+      return;
+    }
+  }
+  if (!(await ensureLobbyConnected())) return;
+  if (online.client !== client || online.busy) return;
+  rememberPlayerName(name);
+  audio.ensure();
+  online.busy = true;
+  refreshLobbyControls();
+  if (kind === 'create') client.create(name);
+  else client.join(code, name);
+}
+
+function requestStartCoop() {
+  const room = online.room;
+  const client = online.client;
+  if (!room || !client || !client.connected || online.busy || mode !== 'lobby') return;
+  if (room.hostId !== online.selfId) return;
+  if (room.players.filter((p) => p.connected).length < 2) {
+    setNotice(lobbyRoomNotice, '至少需要 2 位同事才能并肩出发，先把邀请链接发给他们吧。');
+    return;
+  }
+  setNotice(lobbyRoomNotice, '');
+  audio.ensure();
+  online.busy = true;
+  refreshLobbyControls();
+  client.start();
+}
+
+function requestRematch() {
+  const room = online.room;
+  const client = online.client;
+  if (!room || !client || !client.connected || online.busy || mode !== 'results') return;
+  if (room.hostId !== online.selfId) return;
+  if (room.players.filter((p) => p.connected).length < 2) {
+    setNotice(coopResultNotice, '至少需要 2 位同事才能再来一局。');
+    return;
+  }
+  setNotice(coopResultNotice, '');
+  audio.ensure();
+  online.busy = true;
+  refreshLobbyControls();
+  client.rematch();
+}
+
+function handleServerError(error) {
+  online.busy = false;
+  const message = error?.message || '操作没有成功，请重试';
+  if (mode === 'lobby') {
+    if (!lobbyRoom.classList.contains('hidden')) setNotice(lobbyRoomNotice, message);
+    else setNotice(lobbyEntryNotice, message);
+  } else if (mode === 'results') {
+    setNotice(coopResultNotice, message);
+  } else {
+    showToast(message);
+  }
+  refreshLobbyControls();
+}
+
+function leaveOnline(options = {}) {
+  const client = online.client;
+  const lastCode = online.room?.code || online.lastRoomCode;
+  if (client) {
+    client.onRoom = null;
+    client.onWelcome = null;
+    client.onError = null;
+    client.onClose = null;
+    client.leave();
+    client.close();
+  }
+  online.client = null;
+  online.selfId = null;
+  online.room = null;
+  online.roundSeed = null;
+  online.lanUrls = [];
+  online.busy = false;
+  online.lastCountdown = null;
+  online.lastRoomCode = options.keepRoomCode ? lastCode : '';
+  clearRemoteRunners();
+  runner.setColors(null);
+  runner.setGhost(false);
+  lobbyScreen.classList.add('hidden');
+  coopResultScreen.classList.add('hidden');
+  coopCountdown.classList.add('hidden');
+  remoteLabels.classList.add('hidden');
+  document.body.classList.remove('coop-mode');
+  pauseBtn.classList.remove('hidden');
+  home();
+  showTitleNotice(options.message || '');
 }
 
 // -------------------------------------------------------------------- gameplay
@@ -515,7 +959,7 @@ function pathHeadingAt(s, lane) {
 }
 
 function doSwipe(dir) {
-  if (mode !== 'playing') return;
+  if (mode !== 'playing' || !G.alive) return;
   const sec = world.sections[G.secIndex];
 
   if (dir === 'left' || dir === 'right') {
@@ -581,6 +1025,27 @@ function lanesHit(lanes) {
 
 function die(reason) {
   if (mode !== 'playing') return;
+  if (online.roundSeed !== null) {
+    if (!G.alive) return;
+    // Co-op has no elimination: go translucent, skip collisions for two
+    // seconds, then rejoin at the group's shared distance with brief i-frames.
+    G.alive = false;
+    G.downT = COOP_DOWN_TIME;
+    G.coopHits++;
+    G.deathReason = reason;
+    G.y = 0;
+    G.vy = 0;
+    G.grounded = true;
+    G.slideT = 0;
+    G.slideQueued = false;
+    runner.setGhost(true);
+    runner.setShield(false);
+    audio.hit();
+    shake(0.55);
+    showToast(`${REASONS[reason] || REASONS.unknown} · 2 秒后归队`);
+    sendCoopProgress();
+    return;
+  }
   G.deathReason = reason;
   mode = 'dying';
   G.deathT = 0;
@@ -597,10 +1062,12 @@ function die(reason) {
 }
 
 function handleEntities() {
+  const hazardClock = online.roundSeed === null ? time : coopElapsed;
   const ents = world.entities;
   while (G.nextEntity < ents.length && ents[G.nextEntity].s <= G.s) {
     const e = ents[G.nextEntity++];
     if (e.collected) continue;
+    if (!G.alive) continue;
 
     if (e.kind === 'coin') {
       if (G.magnetT > 0 || Math.abs(G.targetLane - e.lane) < 0.62) collectCoin(e);
@@ -615,7 +1082,7 @@ function handleEntities() {
     let hit = false;
     if (e.type === 'swing') {
       // its lane is the horizontal position of the ball at this instant
-      const ang = e.swing.amp * Math.sin(e.swing.freq * time + e.swing.phase);
+      const ang = e.swing.amp * Math.sin(e.swing.freq * hazardClock + e.swing.phase);
       const swingLane = (Math.sin(ang) * e.swing.L) / LANE_WIDTH;
       hit = Math.abs(swingLane - G.targetLane) < 0.66;
     } else if (lanesHit(e.lanes)) {
@@ -737,6 +1204,469 @@ function updatePlaying(dt) {
   updateHud();
 }
 
+function sortedPlayers(room) {
+  return [...room.players].sort((a, b) => b.score - a.score || b.coins - a.coins || a.downs - b.downs);
+}
+
+function updateCoopHud(room) {
+  const now = online.client?.serverNow() ?? Date.now();
+  const remainingMs =
+    room.status === 'results'
+      ? 0
+      : room.startAt !== null && now < room.startAt
+        ? room.durationMs
+        : Math.max(0, (room.endsAt ?? now) - now);
+  coopTimerEl.textContent = fmtClock(remainingMs / 1000);
+  coopTeamScoreEl.textContent = fmt(room.teamScore);
+
+  coopRankEl.replaceChildren();
+  sortedPlayers(room).forEach((p, index) => {
+    const li = document.createElement('li');
+    li.className = `coop-rank-row${p.id === online.selfId ? ' is-self' : ''}${
+      !p.connected ? ' is-offline' : !p.alive ? ' is-down' : ''
+    }`;
+    const no = document.createElement('span');
+    no.className = 'coop-rank-no';
+    no.textContent = String(index + 1);
+    const dot = document.createElement('span');
+    dot.className = 'coop-rank-dot';
+    dot.style.setProperty('--player-color', paletteFor(p.color).shirt);
+    const name = document.createElement('span');
+    name.className = 'coop-rank-name';
+    name.textContent = `${p.name}${p.id === online.selfId ? ' · 你' : ''}`;
+    li.append(no, dot, name);
+    const statusText = !p.connected ? '离线' : !p.alive ? '归队中' : '';
+    if (statusText) {
+      const status = document.createElement('span');
+      status.className = 'coop-rank-status';
+      status.textContent = statusText;
+      li.append(status);
+    }
+    const score = document.createElement('span');
+    score.className = 'coop-rank-score';
+    score.textContent = fmt(p.score);
+    li.append(score);
+    coopRankEl.append(li);
+  });
+}
+
+function renderCoopResults(room) {
+  setNotice(coopResultNotice, '');
+  const players = sortedPlayers(room);
+  coopResultTeam.textContent = fmt(room.teamScore);
+  const top = players[0];
+  coopWinner.textContent = top ? `本局最高分：${top.name} · ${fmt(top.score)} 分` : '';
+
+  coopResultList.replaceChildren();
+  players.forEach((p, index) => {
+    const li = document.createElement('li');
+    li.className = `coop-result-row${p.id === online.selfId ? ' is-self' : ''}`;
+    const rank = document.createElement('span');
+    rank.className = 'coop-result-rank';
+    rank.textContent = String(index + 1);
+    const dot = document.createElement('span');
+    dot.className = 'coop-result-dot';
+    dot.style.setProperty('--player-color', paletteFor(p.color).shirt);
+    const name = document.createElement('span');
+    name.className = 'coop-result-name';
+    name.textContent = `${p.name}${p.id === online.selfId ? '（你）' : ''}`;
+    const meta = document.createElement('span');
+    meta.className = 'coop-result-meta';
+    meta.textContent = `金币 ${fmt(p.coins)} · 撞倒 ${fmt(p.downs)}${p.connected ? '' : ' · 离线'}`;
+    const score = document.createElement('span');
+    score.className = 'coop-result-score';
+    score.textContent = fmt(p.score);
+    li.append(rank, dot, name, meta, score);
+    coopResultList.append(li);
+  });
+  refreshLobbyControls();
+}
+
+function getCoopElapsedSeconds() {
+  const room = online.room;
+  if (!room || room.startAt === null) return 0;
+  const now = online.client?.serverNow() ?? Date.now();
+  return Math.max(0, Math.min(room.durationMs, now - room.startAt)) / 1000;
+}
+
+function sendCoopProgress() {
+  if (!online.client || !online.room || online.room.status !== 'racing') return;
+  online.client.sendProgress({
+    coins: G.coins,
+    downs: G.coopHits,
+    lane: G.targetLane,
+    y: Number(G.y.toFixed(3)),
+    sliding: G.slideT > 0 && G.grounded && G.alive,
+    alive: G.alive,
+  });
+}
+
+function prepareCoopRound(room) {
+  online.roundSeed = room.seed;
+  online.lastCountdown = null;
+  online.lastProgressSent = 0;
+  online.busy = false;
+  coopElapsed = 0;
+  const me = room.players.find((p) => p.id === online.selfId);
+  resetRunState(room.seed, me?.lane ?? 0);
+  if (me) runner.setColors(paletteFor(me.color));
+  prepareRemoteRunners(room);
+  updateRemoteStates(room);
+  clearTimeout(hintTimer);
+  hintEl.classList.add('hidden');
+  titleScreen.classList.add('hidden');
+  lobbyScreen.classList.add('hidden');
+  overScreen.classList.add('hidden');
+  pauseScreen.classList.add('hidden');
+  coopResultScreen.classList.add('hidden');
+  hud.classList.add('hidden');
+  coopPanel.classList.add('hidden');
+  coopCountdown.classList.remove('hidden');
+  coopCountdownNum.textContent = '3';
+  remoteLabels.classList.remove('hidden');
+  document.body.classList.add('coop-mode');
+  pauseBtn.classList.add('hidden');
+  setNotice(coopResultNotice, '');
+  setNotice(lobbyRoomNotice, '');
+  mode = 'countdown';
+}
+
+function beginCoopRound(room) {
+  mode = 'playing';
+  online.busy = false;
+  titleScreen.classList.add('hidden');
+  lobbyScreen.classList.add('hidden');
+  overScreen.classList.add('hidden');
+  pauseScreen.classList.add('hidden');
+  coopResultScreen.classList.add('hidden');
+  coopCountdown.classList.add('hidden');
+  hud.classList.remove('hidden');
+  coopPanel.classList.remove('hidden');
+  clearTimeout(hintTimer);
+  hintEl.classList.remove('hidden', 'fade');
+  hintTimer = setTimeout(() => hintEl.classList.add('fade'), 7000);
+  audio.ensure();
+  audio.start();
+  coopElapsed = getCoopElapsedSeconds();
+  updateCoopHud(room);
+}
+
+function finishCoopRound(room) {
+  const first = mode !== 'results';
+  mode = 'results';
+  online.busy = false;
+  coopElapsed = room.durationMs / 1000;
+  coopCountdown.classList.add('hidden');
+  lobbyScreen.classList.add('hidden');
+  hud.classList.add('hidden');
+  coopPanel.classList.add('hidden');
+  remoteLabels.classList.add('hidden');
+  renderCoopResults(room);
+  coopResultScreen.classList.remove('hidden');
+  if (first) audio.record();
+}
+
+function handleIncomingRoom(room) {
+  if (!online.selfId || !room.players.some((p) => p.id === online.selfId)) return;
+  online.room = room;
+  online.busy = false;
+  online.lanUrls = Array.isArray(online.client?.lanUrls) ? [...online.client.lanUrls] : online.lanUrls;
+  online.lastRoomCode = room.code;
+
+  if (room.status === 'lobby') {
+    if (mode !== 'lobby') return;
+    renderLobby(room);
+    return;
+  }
+
+  if (room.status === 'countdown') {
+    if (online.roundSeed !== room.seed) prepareCoopRound(room);
+    else updateRemoteStates(room);
+    return;
+  }
+
+  if (room.status === 'racing') {
+    if (online.roundSeed !== room.seed) prepareCoopRound(room);
+    updateRemoteStates(room);
+    if (mode !== 'playing') beginCoopRound(room);
+    updateCoopHud(room);
+    return;
+  }
+
+  if (room.status === 'results') {
+    if (online.roundSeed !== room.seed) prepareCoopRound(room);
+    updateRemoteStates(room);
+    finishCoopRound(room);
+  }
+}
+
+function clearRemoteRunners() {
+  for (const r of online.remotes.values()) {
+    r.runner.dispose();
+    r.label.remove();
+  }
+  online.remotes.clear();
+  remoteLabels.replaceChildren();
+}
+
+function prepareRemoteRunners(room) {
+  clearRemoteRunners();
+  room.players.forEach((p, index) => {
+    if (p.id === online.selfId) return;
+    const pal = paletteFor(p.color);
+    const remote = new Runner(scene, pal);
+    const label = document.createElement('div');
+    label.className = 'remote-label';
+    label.style.setProperty('--player-color', pal.shirt);
+    const dot = document.createElement('span');
+    dot.className = 'remote-label-dot';
+    const labelName = document.createElement('span');
+    labelName.className = 'remote-label-name';
+    labelName.textContent = p.name;
+    const labelStatus = document.createElement('span');
+    labelStatus.className = 'remote-label-status';
+    label.append(dot, labelName, labelStatus);
+    remoteLabels.append(label);
+    online.remotes.set(p.id, {
+      id: p.id,
+      name: p.name,
+      color: p.color,
+      order: index,
+      runner: remote,
+      label,
+      labelName,
+      labelStatus,
+      laneTarget: p.lane,
+      laneValue: p.lane,
+      yTarget: p.y,
+      y: p.y,
+      offset: 0,
+      desiredOffset: 0,
+      heading: 0,
+      sliding: p.sliding,
+      alive: p.alive,
+      connected: p.connected,
+      _status: '__unset__',
+    });
+  });
+}
+
+function updateRemoteStates(room) {
+  for (const p of room.players) {
+    if (p.id === online.selfId) continue;
+    const r = online.remotes.get(p.id);
+    if (!r) continue;
+    r.name = p.name;
+    r.color = p.color;
+    r.laneTarget = p.lane;
+    r.yTarget = p.y;
+    r.sliding = p.sliding;
+    r.alive = p.alive;
+    r.connected = p.connected;
+    if (r.labelName.textContent !== p.name) r.labelName.textContent = p.name;
+    r.label.style.setProperty('--player-color', paletteFor(p.color).shirt);
+    const status = !p.connected ? '离线' : !p.alive ? '归队中' : '';
+    if (r._status !== status) {
+      r._status = status;
+      r.labelStatus.textContent = status;
+      r.label.classList.toggle('is-down', p.connected && !p.alive);
+      r.label.classList.toggle('is-offline', !p.connected);
+    }
+  }
+}
+
+/**
+ * Teammates share the exact forward progress, so they stay in frame. Their
+ * logical lane is unchanged; a small cosmetic lateral offset only prevents
+ * bodies/name tags from stacking when several colleagues pick the same lane.
+ */
+function updateRemoteRunners(dt, moving) {
+  if (online.remotes.size === 0 || online.roundSeed === null) return;
+  const groups = new Map([
+    [-1, []],
+    [0, []],
+    [1, []],
+  ]);
+  for (const r of online.remotes.values()) {
+    const lane = Math.round(r.laneTarget);
+    if (groups.has(lane)) groups.get(lane).push(r);
+  }
+  const localLane = G.targetLane;
+  for (const [lane, arr] of groups) {
+    arr.sort((a, b) => a.order - b.order);
+    const n = arr.length;
+    if (!n) continue;
+    let offsets;
+    if (lane === localLane) {
+      if (n === 1) offsets = [0.68];
+      else if (n === 2) offsets = [-0.68, 0.68];
+      else offsets = [-0.68, 0.68, -0.34, 0.34, -0.88, 0.88, -0.12].slice(0, n);
+    } else if (n === 1) {
+      offsets = [0];
+    } else {
+      const span = Math.min(0.72, (n - 1) * 0.36);
+      offsets = arr.map((_, i) => -span + (2 * span * i) / (n - 1));
+    }
+    arr.forEach((r, i) => {
+      r.desiredOffset = offsets[i];
+    });
+  }
+
+  const speed = Math.max(START_SPEED, G.speed || START_SPEED);
+  camera.updateMatrixWorld();
+  for (const r of online.remotes.values()) {
+    r.offset += (r.desiredOffset - r.offset) * (1 - Math.exp(-dt * 10));
+    r.laneValue = damp(r.laneValue, r.laneTarget, 18, dt);
+    r.y += (r.yTarget - r.y) * (1 - Math.exp(-dt * 22));
+    world.lanePointAt(G.s, r.laneValue + r.offset / LANE_WIDTH, remotePos);
+    r.heading += angleDelta(r.heading, pathHeadingAt(G.s, r.laneValue)) * (1 - Math.exp(-dt * 14));
+    r.runner.root.position.set(remotePos.x, r.y, remotePos.z);
+    r.runner.root.rotation.y = -r.heading;
+    r.runner.setGhost(!r.connected || !r.alive);
+    r.runner.setShield(false);
+    r.runner.update(dt, {
+      speed,
+      grounded: r.y <= 0.01,
+      sliding: r.sliding && r.alive && r.connected,
+      lean: r.laneTarget - r.laneValue,
+      moving: moving && r.alive && r.connected,
+      dead: !r.alive,
+    });
+
+    remoteAnchor.set(remotePos.x, r.y + 2.55, remotePos.z);
+    remoteAnchor.project(camera);
+    const sx = (remoteAnchor.x * 0.5 + 0.5) * window.innerWidth;
+    const sy = (-remoteAnchor.y * 0.5 + 0.5) * window.innerHeight;
+    const visible =
+      remoteAnchor.z > -1 &&
+      remoteAnchor.z < 1 &&
+      sx > -30 &&
+      sx < window.innerWidth + 30 &&
+      sy > 0 &&
+      sy < window.innerHeight + 60;
+    r.label.classList.toggle('label-hidden', !visible);
+    if (visible) {
+      r.label.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+    }
+  }
+}
+
+function updateCoopCountdown(dt) {
+  coopElapsed = 0;
+  G.s = 0;
+  G.speed = START_SPEED;
+  G.laneValue = damp(G.laneValue, G.targetLane, 18, dt);
+  runner.root.position.set(renderPos.x, 0, renderPos.z);
+  runner.update(dt, {
+    speed: START_SPEED,
+    grounded: true,
+    sliding: false,
+    lean: 0,
+    moving: false,
+    dead: false,
+  });
+  runner.setShield(false);
+  const room = online.room;
+  if (!room || room.startAt === null) return;
+  const stillMs = room.startAt - (online.client?.serverNow() ?? Date.now());
+  const count = Math.max(1, Math.min(99, Math.ceil(stillMs / 1000)));
+  if (count !== online.lastCountdown) {
+    online.lastCountdown = count;
+    coopCountdownNum.textContent = String(count);
+    coopCountdownNum.style.animation = 'none';
+    void coopCountdownNum.offsetWidth;
+    coopCountdownNum.style.animation = '';
+  }
+}
+
+function updateCoopPlaying(dt) {
+  coopElapsed = getCoopElapsedSeconds();
+  G.s = distanceAtElapsed(coopElapsed);
+  G.speed = speedAtDistance(G.s);
+  world.ensureAhead(G.s, 190);
+
+  let guard = 0;
+  while (guard++ < 8) {
+    const sec = world.sections[G.secIndex];
+    if (!sec || G.s < sec.endS) break;
+    G.secIndex++;
+  }
+  const sec = world.sections[G.secIndex];
+  if (!sec) return;
+
+  G.laneValue = damp(G.laneValue, G.targetLane, 18, dt);
+  if (Math.abs(G.laneValue - G.targetLane) < 0.003) G.laneValue = G.targetLane;
+
+  if (!G.grounded) {
+    G.vy -= GRAVITY * dt;
+    G.y += G.vy * dt;
+    if (G.y <= 0) {
+      G.y = 0;
+      G.vy = 0;
+      G.grounded = true;
+      if (G.slideQueued) {
+        G.slideQueued = false;
+        G.slideT = SLIDE_TIME;
+      }
+    }
+  }
+
+  G.slideT = Math.max(0, G.slideT - dt);
+  G.magnetT = Math.max(0, G.magnetT - dt);
+  G.shieldT = Math.max(0, G.shieldT - dt);
+  G.invuln = Math.max(0, G.invuln - dt);
+  if (G.streakT > 0) {
+    G.streakT -= dt;
+    if (G.streakT <= 0) G.streak = 0;
+  }
+
+  if (G.downT > 0) {
+    G.downT = Math.max(0, G.downT - dt);
+    if (G.downT === 0) {
+      G.alive = true;
+      G.invuln = Math.max(G.invuln, COOP_RESPAWN_INVULN);
+      runner.setGhost(false);
+      showToast('已归队 · 短暂无敌');
+      audio.powerup();
+    }
+  }
+
+  handleEntities();
+  if (mode !== 'playing') return;
+
+  const removed = world.cleanup(G.s);
+  if (removed) G.secIndex -= removed;
+  if (G.nextEntity > 500) {
+    world.entities.splice(0, G.nextEntity);
+    G.nextEntity = 0;
+  }
+
+  world.lanePointAt(G.s, G.laneValue, pathPos);
+  renderPos.x = damp(renderPos.x, pathPos.x, 30, dt);
+  renderPos.z = damp(renderPos.z, pathPos.z, 30, dt);
+
+  runner.root.position.set(renderPos.x, G.y, renderPos.z);
+  runnerHeading +=
+    angleDelta(runnerHeading, pathHeadingAt(G.s, G.laneValue)) * (1 - Math.exp(-dt * 14));
+  runner.root.rotation.y = -runnerHeading;
+  runner.update(dt, {
+    speed: G.speed,
+    grounded: G.grounded,
+    sliding: G.slideT > 0 && G.grounded && G.alive,
+    lean: G.targetLane - G.laneValue,
+    moving: G.alive,
+    dead: !G.alive,
+  });
+  runner.setShield(G.alive && G.shieldT > 0);
+  updateHud();
+
+  const stamp = performance.now();
+  if (stamp - online.lastProgressSent >= 60) {
+    online.lastProgressSent = stamp;
+    sendCoopProgress();
+  }
+}
+
 function updateDying(dt) {
   G.deathT += dt;
   runner.root.position.set(renderPos.x, G.y, renderPos.z);
@@ -777,7 +1707,7 @@ function updateCamera(dt) {
   torchLight.position.y -= 0.25;
   torchLight.intensity = 24 + Math.sin(time * 17) * 3.5 + Math.sin(time * 29 + 1) * 2;
 
-  if (mode === 'title') {
+  if (mode === 'title' || mode === 'lobby') {
     const t = time;
     camera.position.set(2.2 + Math.sin(t * 0.22) * 0.35, 3.0 + Math.sin(t * 0.37) * 0.1, 8.3);
     camLook.set(-4.6, 1.25, -4.5);
@@ -790,7 +1720,7 @@ function updateCamera(dt) {
     return;
   }
 
-  if (mode === 'paused' || mode === 'gameover') return;
+  if (mode === 'paused' || mode === 'gameover' || mode === 'results') return;
 
   const sec = world.sections[G.secIndex];
   if (!sec) return;
@@ -844,6 +1774,7 @@ function updateFireflies(t) {
 // ------------------------------------------------------------------- controls
 
 function togglePause() {
+  if (online.roundSeed !== null) return;
   if (mode === 'playing') {
     mode = 'paused';
     pauseScreen.classList.remove('hidden');
@@ -863,6 +1794,31 @@ window.addEventListener('keydown', (e) => {
   const code = e.code;
   if (e.repeat) return;
 
+  if (mode === 'lobby') {
+    if (
+      (code === 'Enter' || code === 'Space') &&
+      !lobbyRoom.classList.contains('hidden') &&
+      online.room?.hostId === online.selfId &&
+      document.activeElement?.tagName !== 'BUTTON'
+    ) {
+      e.preventDefault();
+      requestStartCoop();
+    }
+    return;
+  }
+  if (mode === 'results') {
+    if (
+      (code === 'Enter' || code === 'Space') &&
+      online.room?.hostId === online.selfId &&
+      document.activeElement?.tagName !== 'BUTTON'
+    ) {
+      e.preventDefault();
+      requestRematch();
+    }
+    return;
+  }
+  if (mode === 'countdown') return;
+
   if (mode === 'title') {
     if (code === 'Enter' || code === 'Space') {
       e.preventDefault();
@@ -879,7 +1835,12 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (code === 'KeyP' || code === 'Escape') {
+  if (mode === 'playing' && online.roundSeed !== null) {
+    if (code === 'KeyP' || code === 'Escape') {
+      e.preventDefault();
+      return;
+    }
+  } else if (code === 'KeyP' || code === 'Escape') {
     if (mode === 'playing' || mode === 'paused') {
       e.preventDefault();
       togglePause();
@@ -951,16 +1912,59 @@ $('resumeBtn').addEventListener('click', (e) => {
 });
 $('pauseHomeBtn').addEventListener('click', home);
 $('homeBtn').addEventListener('click', home);
+$('coopBtn').addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  openOnlineLobby();
+});
+$('lobbyBackBtn').addEventListener('click', () => leaveOnline());
+$('createRoomBtn').addEventListener('click', () => submitLobbyForm('create'));
+$('joinForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitLobbyForm('join');
+});
+roomCodeInput.addEventListener('input', () => {
+  const clean = sanitizeRoomCode(roomCodeInput.value);
+  if (roomCodeInput.value !== clean) roomCodeInput.value = clean;
+});
+startCoopBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  requestStartCoop();
+});
+coopRematchBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  requestRematch();
+});
+$('coopLeaveBtn').addEventListener('click', () => leaveOnline());
+copyInviteBtn.addEventListener('click', async (e) => {
+  e.currentTarget.blur();
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(inviteLinkInput.value);
+    copied = true;
+  } catch {
+    inviteLinkInput.focus();
+    inviteLinkInput.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+  }
+  copyInviteBtn.textContent = copied ? '已复制' : '请手动复制';
+  setTimeout(() => {
+    copyInviteBtn.textContent = '复制链接';
+  }, 1600);
+});
 muteBtn.addEventListener('click', (e) => {
   e.currentTarget.blur();
   toggleMute();
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && mode === 'playing') togglePause();
+  if (document.hidden && mode === 'playing' && online.roundSeed === null) togglePause();
 });
 window.addEventListener('blur', () => {
-  if (mode === 'playing') togglePause();
+  if (mode === 'playing' && online.roundSeed === null) togglePause();
 });
 
 window.addEventListener('resize', () => {
@@ -978,6 +1982,8 @@ updateBestLabels();
 updateMuteUi();
 resetRunState();
 showTitle();
+const invitedRoom = sanitizeRoomCode(new URLSearchParams(window.location.search).get('room') || '');
+if (invitedRoom.length === 4) void openOnlineLobby({ code: invitedRoom });
 
 let lastNow = performance.now();
 
@@ -1011,7 +2017,10 @@ function frame(now) {
   }
 
   if (mode === 'playing') {
-    updatePlaying(dt);
+    if (online.roundSeed !== null) updateCoopPlaying(dt);
+    else updatePlaying(dt);
+  } else if (mode === 'countdown') {
+    updateCoopCountdown(dt);
   } else if (mode === 'dying') {
     updateDying(dt);
   } else if (mode === 'title') {
@@ -1028,7 +2037,10 @@ function frame(now) {
   }
 
   updateCamera(dt);
-  world.update(time);
+  if (online.roundSeed !== null && (mode === 'countdown' || mode === 'playing')) {
+    updateRemoteRunners(dt, mode === 'playing');
+  }
+  world.update(online.roundSeed !== null ? coopElapsed : time);
   updateFireflies(time);
   gradePass.uniforms.uTime.value = time;
   composer.render();
@@ -1059,6 +2071,55 @@ window.__templeDash = {
   startRun,
   home,
   togglePause,
+  /** Debug/test hook: trigger the normal hit path (single-player game over, co-op knockdown). */
+  knockdown(reason = 'low') {
+    die(reason);
+  },
+  get coop() {
+    const room = online.room;
+    return {
+      selfId: online.selfId,
+      roundSeed: online.roundSeed,
+      connected: !!online.client?.connected,
+      clockOffset: online.client?.clockOffset ?? 0,
+      elapsed: coopElapsed,
+      alive: G.alive,
+      downT: G.downT,
+      coopHits: G.coopHits,
+      room: room
+        ? {
+            code: room.code,
+            status: room.status,
+            hostId: room.hostId,
+            seed: room.seed,
+            startAt: room.startAt,
+            endsAt: room.endsAt,
+            durationMs: room.durationMs,
+            round: room.round,
+            distance: room.distance,
+            teamScore: room.teamScore,
+            players: room.players.map((p) => ({ ...p })),
+          }
+        : null,
+      remotes: [...online.remotes.values()].map((r) => ({
+        id: r.id,
+        name: r.name,
+        color: r.color,
+        lane: r.laneTarget,
+        offset: r.offset,
+        alive: r.alive,
+        connected: r.connected,
+        ghost: r.runner._ghost,
+        x: r.runner.root.position.x,
+        y: r.runner.root.position.y,
+        z: r.runner.root.position.z,
+        label: r.labelName.textContent,
+        labelStatus: r.labelStatus.textContent,
+        labelHidden: r.label.classList.contains('label-hidden'),
+      })),
+      visibleLabels: remoteLabels.querySelectorAll('.remote-label:not(.label-hidden)').length,
+    };
+  },
   info() {
     return {
       calls: renderer.info.render.calls,

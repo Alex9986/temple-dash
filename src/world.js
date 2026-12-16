@@ -8,11 +8,10 @@ import {
   normalizeAngle,
 } from './config.js';
 import { makeStoneTexture, makeWoodTexture, makeGlowTexture, makeGroundTexture } from './textures.js';
+import { mulberry32 } from './rng.js';
 
-const rand = (a, b) => a + Math.random() * (b - a);
-const randInt = (a, b) => Math.floor(rand(a, b + 1));
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const ALL_LANES = [-1, 0, 1];
+const TEMPLATE_SEED = 0x51ed270b;
 
 /**
  * Generates the endless path: track sections, set dressing, coins and hazards.
@@ -31,6 +30,9 @@ export class World {
       ground: makeGroundTexture(),
     };
     this.tex.ground.repeat.set(34, 17);
+    // Decorative templates use a fixed seed; every round re-seeds the RNG
+    // below so the same room seed builds the same course on every PC.
+    this.setSeed(TEMPLATE_SEED);
     this._makeMaterials();
     this._makeGeometries();
     this._makeTemplates();
@@ -39,6 +41,27 @@ export class World {
     this.entities = [];
     this.tail = null;
     this.reset();
+  }
+
+  setSeed(seed) {
+    this.seed = seed == null ? null : seed >>> 0;
+    this._rng = this.seed == null ? Math.random : mulberry32(this.seed);
+  }
+
+  random() {
+    return this._rng();
+  }
+
+  rand(a, b) {
+    return a + this._rng() * (b - a);
+  }
+
+  randInt(a, b) {
+    return Math.floor(this.rand(a, b + 1));
+  }
+
+  pick(arr) {
+    return arr[Math.floor(this._rng() * arr.length)];
   }
 
   _makeMaterials() {
@@ -170,7 +193,7 @@ export class World {
     for (let i = 0; i < 7; i++) {
       const pivot = new THREE.Group();
       pivot.position.set(0, 5.25, 0);
-      pivot.rotation.y = (i / 7) * Math.PI * 2 + rand(-0.2, 0.2);
+      pivot.rotation.y = (i / 7) * Math.PI * 2 + this.rand(-0.2, 0.2);
       const leaf = add(pivot, g.sphere, i % 2 ? m.leafB : m.leafA, 1.7, 0.13, 0.44, 1.0, 0, 0);
       leaf.rotation.z = -0.28;
       palm.add(pivot);
@@ -194,11 +217,11 @@ export class World {
         bush,
         g.cone,
         i % 2 ? m.leafB : m.leafA,
-        rand(0.35, 0.5),
-        rand(1.0, 1.7),
-        rand(0.35, 0.5),
+        this.rand(0.35, 0.5),
+        this.rand(1.0, 1.7),
+        this.rand(0.35, 0.5),
         Math.cos(a) * 0.33,
-        rand(0.5, 0.8),
+        this.rand(0.5, 0.8),
         Math.sin(a) * 0.33,
       );
       leaf.rotation.z = Math.cos(a) * 0.35;
@@ -214,7 +237,9 @@ export class World {
     this.templates.push(ruin);
   }
 
-  reset() {
+  /** Pass the room's shared seed for a co-op round, or null for a fresh solo run. */
+  reset(seed = null) {
+    this.setSeed(seed);
     for (const sec of this.sections) {
       this.root.remove(sec.group);
       for (const geo of sec.disposable) geo.dispose();
@@ -236,9 +261,9 @@ export class World {
     let turn;
     if (heading > 1.15) turn = -1;
     else if (heading < -1.15) turn = 1;
-    else if (heading > 0.35) turn = Math.random() < 0.64 ? -1 : 1;
-    else if (heading < -0.35) turn = Math.random() < 0.64 ? 1 : -1;
-    else turn = Math.random() < 0.5 ? 1 : -1;
+    else if (heading > 0.35) turn = this._rng() < 0.64 ? -1 : 1;
+    else if (heading < -0.35) turn = this._rng() < 0.64 ? 1 : -1;
+    else turn = this._rng() < 0.5 ? 1 : -1;
 
     if (recent.length === 2 && recent[0] === turn && recent[1] === turn) turn = -turn;
     return turn;
@@ -252,10 +277,10 @@ export class World {
     let length = 64;
     if (index > 0) {
       const prevLen = this.sections[this.sections.length - 1].length;
-      const roll = Math.random();
-      if (roll < 0.32) length = randInt(54, 66);
-      else if (roll < 0.76) length = randInt(76, 92);
-      else length = randInt(100, 122);
+      const roll = this._rng();
+      if (roll < 0.32) length = this.randInt(54, 66);
+      else if (roll < 0.76) length = this.randInt(76, 92);
+      else length = this.randInt(100, 122);
       if (Math.abs(length - prevLen) < 10) {
         length += length < prevLen ? 18 : -18;
       }
@@ -399,10 +424,10 @@ export class World {
     });
     const sprite = new THREE.Sprite(mat);
     sprite.position.set(x, y, z);
-    const size = rand(1.8, 2.5);
+    const size = this.rand(1.8, 2.5);
     sprite.scale.setScalar(size);
     sec.group.add(sprite);
-    sec.flames.push({ sprite, phase: rand(0, 10), base: size });
+    sec.flames.push({ sprite, phase: this.rand(0, 10), base: size });
   }
 
   _buildTrack(sec) {
@@ -478,9 +503,9 @@ export class World {
     // columns & torches (kept away from both ends so corners stay readable)
     for (let z = -(insetStart + 6.5); z > -(len - insetEnd - 6.5); z -= 10.5) {
       for (const side of [-1, 1]) {
-        if (Math.random() < 0.28) continue;
+        if (this._rng() < 0.28) continue;
         const x = side * (w / 2 + 0.98);
-        const intact = Math.random() < 0.6;
+        const intact = this._rng() < 0.6;
         const base = this._box(g, this.mats.stoneDark, 1.0, 0.32, 1.0, x, 0.16, z);
         base.receiveShadow = true;
         if (intact) {
@@ -498,11 +523,11 @@ export class World {
           g.add(bowl);
           this._addFlame(sec, x, 3.85, z);
         } else {
-          const h = rand(0.55, 1.5);
+          const h = this.rand(0.55, 1.5);
           const shaft = new THREE.Mesh(this.geos.cyl, this.mats.stone);
           shaft.scale.set(0.28, h, 0.28);
           shaft.position.set(x, 0.3 + h / 2, z);
-          shaft.rotation.z = rand(-0.12, 0.12);
+          shaft.rotation.z = this.rand(-0.12, 0.12);
           shaft.castShadow = true;
           g.add(shaft);
           // mossy top
@@ -515,9 +540,9 @@ export class World {
     }
 
     // a broken arch every now and then for silhouette interest
-    if (Math.random() < 0.35 && floorLen > 26) {
-      const z = floorMidZ + rand(-0.22, 0.22) * floorLen;
-      const x = (w / 2 + 1.0) * (Math.random() < 0.5 ? -1 : 1);
+    if (this._rng() < 0.35 && floorLen > 26) {
+      const z = floorMidZ + this.rand(-0.22, 0.22) * floorLen;
+      const x = (w / 2 + 1.0) * (this._rng() < 0.5 ? -1 : 1);
       for (let i = 0; i < 4; i++) {
         this._box(
           g,
@@ -528,7 +553,7 @@ export class World {
           x - Math.sign(x) * i * 0.36,
           0.35 + i * 0.68,
           z,
-          rand(-0.06, 0.06),
+          this.rand(-0.06, 0.06),
         );
       }
     }
@@ -702,25 +727,25 @@ export class World {
     const w = ROAD_WIDTH;
     const count = Math.round(len / 6);
     for (let i = 0; i < count; i++) {
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const x = side * (w / 2 + rand(1.7, 12.5));
-      const z = -rand(8, len - 8);
-      const tpl = pick(this.templates);
+      const side = this._rng() < 0.5 ? -1 : 1;
+      const x = side * (w / 2 + this.rand(1.7, 12.5));
+      const z = -this.rand(8, len - 8);
+      const tpl = this.pick(this.templates);
       const obj = tpl.clone(true);
-      const s = tpl === this.templates[2] ? rand(0.8, 1.5) : rand(0.85, 1.4);
+      const s = tpl === this.templates[2] ? this.rand(0.8, 1.5) : this.rand(0.85, 1.4);
       obj.position.set(x, 0, z);
-      obj.rotation.y = rand(0, Math.PI * 2);
+      obj.rotation.y = this.rand(0, Math.PI * 2);
       obj.scale.setScalar(s);
       sec.group.add(obj);
     }
 
     // low bushes hugging the road edges now and then
-    for (let z = -rand(6, 14); z > -(len - 7); z -= rand(8, 14)) {
-      const side = Math.random() < 0.5 ? -1 : 1;
+    for (let z = -this.rand(6, 14); z > -(len - 7); z -= this.rand(8, 14)) {
+      const side = this._rng() < 0.5 ? -1 : 1;
       const bush = this.templates[2].clone(true);
-      bush.scale.setScalar(rand(0.5, 0.85));
-      bush.rotation.y = rand(0, 6.28);
-      bush.position.set(side * (w / 2 + rand(1.1, 1.8)), 0, z);
+      bush.scale.setScalar(this.rand(0.5, 0.85));
+      bush.rotation.y = this.rand(0, 6.28);
+      bush.position.set(side * (w / 2 + this.rand(1.1, 1.8)), 0, z);
       sec.group.add(bush);
     }
 
@@ -733,14 +758,14 @@ export class World {
       (h) => new THREE.Color(h),
     );
     for (let i = 0; i < grassCount; i++) {
-      const side = Math.random() < 0.5 ? -1 : 1;
-      dummy.position.set(side * (w / 2 + rand(0.9, 14)), 0, -rand(3, len - 3));
-      dummy.rotation.set(0, rand(0, Math.PI * 2), 0);
-      const s = rand(0.5, 1.25);
-      dummy.scale.set(s, s * rand(0.85, 1.7), s);
+      const side = this._rng() < 0.5 ? -1 : 1;
+      dummy.position.set(side * (w / 2 + this.rand(0.9, 14)), 0, -this.rand(3, len - 3));
+      dummy.rotation.set(0, this.rand(0, Math.PI * 2), 0);
+      const s = this.rand(0.5, 1.25);
+      dummy.scale.set(s, s * this.rand(0.85, 1.7), s);
       dummy.updateMatrix();
       grass.setMatrixAt(i, dummy.matrix);
-      grass.setColorAt(i, palette[Math.floor(Math.random() * palette.length)]);
+      grass.setColorAt(i, palette[Math.floor(this._rng() * palette.length)]);
     }
     grass.instanceMatrix.needsUpdate = true;
     if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
@@ -757,7 +782,7 @@ export class World {
     const core = new THREE.Mesh(this.geos.coinCore, this.mats.gold);
     group.add(ring, core);
     group.position.set(lane * LANE_WIDTH, y, -d);
-    group.rotation.y = rand(0, Math.PI);
+    group.rotation.y = this.rand(0, Math.PI);
     sec.group.add(group);
     const e = {
       kind: 'coin',
@@ -766,7 +791,7 @@ export class World {
       y,
       mesh: group,
       collected: false,
-      spin: rand(0, 6),
+      spin: this.rand(0, 6),
     };
     list.push(e);
     return e;
@@ -805,7 +830,7 @@ export class World {
       for (let i = 0; i < 3; i++) {
         const moss = new THREE.Mesh(this.geos.ico, this.mats.stoneMoss);
         moss.scale.set(0.16, 0.08, 0.16);
-        moss.position.set(rand(-span / 2 + 0.4, span / 2 - 0.4), 0.72, rand(-0.12, 0.12));
+        moss.position.set(this.rand(-span / 2 + 0.4, span / 2 - 0.4), 0.72, this.rand(-0.12, 0.12));
         group.add(moss);
       }
     } else if (type === 'high') {
@@ -816,18 +841,18 @@ export class World {
       // hanging vines: the clear "slide under me" read
       const vines = Math.max(3, Math.round(span / 0.9));
       for (let i = 0; i < vines; i++) {
-        const h = rand(0.45, 0.95);
+        const h = this.rand(0.45, 0.95);
         const vine = this._box(
           group,
           this.mats.vine,
-          rand(0.06, 0.12),
+          this.rand(0.06, 0.12),
           h,
           0.08,
-          -span / 2 + 0.3 + (i / (vines - 1)) * (span - 0.6) + rand(-0.08, 0.08),
+          -span / 2 + 0.3 + (i / (vines - 1)) * (span - 0.6) + this.rand(-0.08, 0.08),
           1.8 - h / 2,
-          rand(-0.15, 0.15),
+          this.rand(-0.15, 0.15),
         );
-        vine.rotation.z = rand(-0.14, 0.14);
+        vine.rotation.z = this.rand(-0.14, 0.14);
         // a leaf on the end
         const leaf = new THREE.Mesh(this.geos.ico, this.mats.leafA);
         leaf.scale.set(0.14, 0.08, 0.14);
@@ -858,7 +883,7 @@ export class World {
             -0.78 + r * 0.78,
           );
           dummy.scale.set(0.165, h, 0.165);
-          dummy.rotation.set(0, rand(0, Math.PI), 0);
+          dummy.rotation.set(0, this.rand(0, Math.PI), 0);
           dummy.updateMatrix();
           spikes.setMatrixAt(k++, dummy.matrix);
         }
@@ -872,8 +897,8 @@ export class World {
       const pivotY = 4.3;
       const L = 3.15;
       const amp = 0.9;
-      const freq = 1.15 + Math.random() * 0.25;
-      const phase = Math.random() * Math.PI * 2;
+      const freq = 1.15 + this._rng() * 0.25;
+      const phase = this._rng() * Math.PI * 2;
 
       for (const side of [-1, 1]) {
         const px = side * (ROAD_WIDTH / 2 + 0.88);
@@ -1013,7 +1038,7 @@ export class World {
       y: 1.25,
       mesh: group,
       collected: false,
-      spin: rand(0, 6),
+      spin: this.rand(0, 6),
     };
     list.push(e);
     return e;
@@ -1034,28 +1059,28 @@ export class World {
         cursor = lastHazard + gap;
         continue;
       }
-      const r = Math.random();
+      const r = this._rng();
 
       if (r < 0.24) {
         // single-lane coin streak
-        const lane = pick(ALL_LANES);
-        const n = randInt(5, 8);
+        const lane = this.pick(ALL_LANES);
+        const n = this.randInt(5, 8);
         for (let i = 0; i < n; i++) this._coin(sec, cursor + i * 2.25, lane, 1.05, list);
-        cursor += n * 2.25 + rand(1.5, 4);
+        cursor += n * 2.25 + this.rand(1.5, 4);
       } else if (r < 0.36) {
         // full-width coin wave
-        const n = randInt(3, 5);
+        const n = this.randInt(3, 5);
         for (let i = 0; i < n; i++) {
           for (const lane of ALL_LANES) {
             this._coin(sec, cursor + i * 2.3, lane, 1.05, list);
           }
         }
-        cursor += n * 2.3 + rand(2, 5);
+        cursor += n * 2.3 + this.rand(2, 5);
       } else if (r < 0.43) {
         // low log — jump it (arc of coins shows the line)
-        const lane = pick(ALL_LANES);
+        const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'low', [lane], list);
-        if (Math.random() < 0.7) {
+        if (this._rng() < 0.7) {
           for (let k = -2; k <= 2; k++) {
             this._coin(sec, cursor + k * 1.7, lane, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
           }
@@ -1064,9 +1089,9 @@ export class World {
         cursor += 3;
       } else if (r < 0.47) {
         // spike trap — jump over it (new in v4)
-        const lane = pick(ALL_LANES);
+        const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'spikes', [lane], list);
-        if (Math.random() < 0.55) {
+        if (this._rng() < 0.55) {
           for (let k = -2; k <= 2; k++) {
             this._coin(sec, cursor + k * 1.7, lane, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
           }
@@ -1075,20 +1100,20 @@ export class World {
         cursor += 3;
       } else if (r < 0.54) {
         // hanging beam — slide under
-        const lane = pick(ALL_LANES);
+        const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'high', [lane], list);
         for (let k = -1; k <= 1; k++) this._coin(sec, cursor + k * 1.9, lane, 0.75, list);
         lastHazard = cursor;
         cursor += 3;
       } else if (r < 0.62) {
         // broken guardian — change lane
-        const lane = pick(ALL_LANES);
+        const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'block', [lane], list);
         lastHazard = cursor;
         cursor += 3;
       } else if (r < 0.65) {
         // two guardians, one lane left
-        const free = pick(ALL_LANES);
+        const free = this.pick(ALL_LANES);
         const lanes = ALL_LANES.filter((l) => l !== free);
         this._obstacle(sec, cursor, 'block', lanes, list);
         for (let k = 0; k < 3; k++) this._coin(sec, cursor - 1 + k * 2.2, free, 1.05, list);
@@ -1096,7 +1121,7 @@ export class World {
         cursor += 3;
       } else if (r < 0.70) {
         // full-width floor trap: a low log or a spike strip — jump
-        const fullType = Math.random() < 0.45 ? 'spikes' : 'low';
+        const fullType = this._rng() < 0.45 ? 'spikes' : 'low';
         this._obstacle(sec, cursor, fullType, ALL_LANES, list);
         for (let k = -2; k <= 2; k++) {
           this._coin(sec, cursor + k * 1.7, 0, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
@@ -1119,12 +1144,12 @@ export class World {
         lastHazard = cursor;
         cursor += 3;
       } else if (r < 0.89 && sec.startS + cursor - lastPower > 200) {
-        const lane = pick(ALL_LANES);
-        this._powerup(sec, cursor, lane, Math.random() < 0.5 ? 'magnet' : 'shield', list);
+        const lane = this.pick(ALL_LANES);
+        this._powerup(sec, cursor, lane, this._rng() < 0.5 ? 'magnet' : 'shield', list);
         lastPower = sec.startS + cursor;
         cursor += 3;
       } else {
-        cursor += rand(4, 8);
+        cursor += this.rand(4, 8);
       }
     }
 

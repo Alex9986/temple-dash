@@ -16,7 +16,8 @@ function mat(color, opts = {}) {
  * root sits at ground level; all animation lives on `model`.
  */
 export class Runner {
-  constructor(scene) {
+  /** @param {{shirt?:string, shirtDark?:string, scarf?:string}|null} palette */
+  constructor(scene, palette = null) {
     this.root = new THREE.Group();
     scene.add(this.root);
 
@@ -24,8 +25,9 @@ export class Runner {
     this.root.add(this.model);
 
     const skin = mat('#d69a63');
-    const shirt = mat('#2e7c70');
-    const shirtDark = mat('#25635a');
+    const shirt = mat(palette?.shirt || '#2e7c70');
+    const shirtDark = mat(palette?.shirtDark || '#25635a');
+    const scarfMat = mat(palette?.scarf || '#c0472b');
     const pants = mat('#c9995a');
     const leather = mat('#6f4a2c');
     const leatherDark = mat('#4b321e');
@@ -48,12 +50,12 @@ export class Runner {
     // collar
     add(this.model, new THREE.BoxGeometry(0.3, 0.09, 0.24), shirtDark, 0, 1.5, 0);
     // scarf
-    const scarf = add(this.model, new THREE.TorusGeometry(0.185, 0.055, 6, 14), mat('#c0472b'), 0, 1.53, 0);
+    const scarf = add(this.model, new THREE.TorusGeometry(0.185, 0.055, 6, 14), scarfMat, 0, 1.53, 0);
     scarf.rotation.x = Math.PI / 2;
     this.scarfTail = new THREE.Group();
     this.scarfTail.position.set(0.2, 1.5, 0.18);
     this.model.add(this.scarfTail);
-    const tail1 = add(this.scarfTail, new THREE.BoxGeometry(0.14, 0.4, 0.05), mat('#c0472b'), 0, -0.16, 0);
+    const tail1 = add(this.scarfTail, new THREE.BoxGeometry(0.14, 0.4, 0.05), scarfMat, 0, -0.16, 0);
     tail1.rotation.z = 0.35;
 
     // head
@@ -159,10 +161,60 @@ export class Runner {
     this._lean = 0;
     this._air = 0;
     this._shield = false;
+    this._ghost = false;
+    this._colorSlots = { shirt, shirtDark, scarf: scarfMat };
+    this._colorDefaults = {
+      shirt: '#2e7c70',
+      shirtDark: '#25635a',
+      scarf: '#c0472b',
+    };
+    // Solid body materials only: the shield bubble already has its own shader.
+    this._solidMats = [
+      ...new Set(
+        [...this.root.children, ...this.model.children].flatMap((child) => {
+          const list = [];
+          child.traverse((o) => {
+            if (o.isMesh && o.material?.isMeshStandardMaterial) list.push(o.material);
+          });
+          return list;
+        }),
+      ),
+    ];
 
     // start pose
     this.armL.rotation.x = -0.3;
     this.armR.rotation.x = 0.3;
+  }
+
+  /** Recolour the shirt/scarf for a co-op player; null restores the solo look. */
+  setColors(palette = null) {
+    for (const slot of ['shirt', 'shirtDark', 'scarf']) {
+      this._colorSlots[slot].color.set(palette?.[slot] || this._colorDefaults[slot]);
+    }
+  }
+
+  /** Translucent "knocked down" look for the two seconds before rejoining. */
+  setGhost(on) {
+    if (this._ghost === on) return;
+    this._ghost = on;
+    for (const material of this._solidMats) {
+      material.transparent = on;
+      material.opacity = on ? 0.3 : 1;
+      material.depthWrite = !on;
+      material.needsUpdate = true;
+    }
+  }
+
+  dispose() {
+    const geometries = new Set();
+    const materials = new Set();
+    this.root.traverse((o) => {
+      if (o.geometry) geometries.add(o.geometry);
+      if (o.material) materials.add(o.material);
+    });
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
+    this.root.removeFromParent();
   }
 
   setShield(on) {

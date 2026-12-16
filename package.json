@@ -6,12 +6,18 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 4173"
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "lan": "npm run build && node server/index.js",
+    "serve:lan": "node server/index.js",
+    "test": "node --test tests/rng.test.mjs tests/server.test.mjs",
+    "test:e2e": "npm run build && node tests/multiplayer.e2e.mjs"
   },
   "dependencies": {
-    "three": "^0.180.0"
+    "three": "^0.180.0",
+    "ws": "^8.23.3"
   },
   "devDependencies": {
+    "playwright-core": "^1.66.0",
     "vite": "^7.1.0"
   }
 }

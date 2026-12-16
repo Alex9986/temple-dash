@@ -18,6 +18,7 @@
     <div id="app">
       <canvas id="game" aria-label="古庙狂奔 游戏画面"></canvas>
       <div class="vignette" aria-hidden="true"></div>
+      <div id="remoteLabels" class="remote-labels" aria-hidden="true"></div>
 
       <!-- ======================= HUD ======================= -->
       <div id="hud" class="hidden">
@@ -64,6 +65,16 @@
           </div>
         </div>
 
+        <aside id="coopPanel" class="coop-panel hidden" aria-label="并肩跑实时排行">
+          <div class="coop-head">
+            <span class="coop-live"><i></i>并肩跑</span>
+            <span id="coopTimer" class="coop-timer">02:00</span>
+          </div>
+          <div class="coop-team"><span>团队总分</span><b id="coopTeamScore">0</b></div>
+          <ol id="coopRank" class="coop-rank"></ol>
+          <p class="coop-rule">撞倒后 2 秒归队 · 队友之间不碰撞</p>
+        </aside>
+
         <div id="toast" class="toast"></div>
 
         <div id="hint" class="hint">
@@ -85,10 +96,18 @@
           <div class="logo-en">TEMPLE DASH</div>
           <p class="tagline">穿过失落的神庙，弯道自会带你转向，在横木、石梁与断柱之间一路狂奔。</p>
 
-          <button id="startBtn" class="btn primary" type="button">
-            <span>开始奔跑</span>
-            <span class="keycap">Enter</span>
-          </button>
+          <div class="title-actions">
+            <button id="startBtn" class="btn primary" type="button">
+              <span>开始奔跑</span>
+              <span class="keycap">Enter</span>
+            </button>
+            <button id="coopBtn" class="btn coop" type="button">
+              <span>局域网并肩跑</span>
+              <span class="keycap">2–8 人</span>
+            </button>
+          </div>
+          <p class="title-coop-note">同一 WiFi 下的同事，一起跑同一条赛道。</p>
+          <p id="titleNotice" class="title-notice hidden" role="alert"></p>
 
           <div class="controls-grid">
             <div class="ctrl desk-only">
@@ -124,6 +143,89 @@
         </div>
         <div class="title-credit">原创致敬作品 · 无商业用途</div>
       </section>
+
+      <!-- ======================= LAN LOBBY ======================= -->
+      <section id="lobbyScreen" class="overlay dim-overlay hidden">
+        <div class="panel lobby-panel">
+          <div class="lobby-topline">
+            <span class="mini-label">局域网 · 并肩跑</span>
+            <button id="lobbyBackBtn" class="btn text lobby-back" type="button">返回标题</button>
+          </div>
+
+          <div id="lobbyEntry">
+            <h2 id="lobbyEntryTitle">一起跑，才热闹</h2>
+            <p id="lobbyEntrySub" class="panel-sub">同一 WiFi · 电脑键盘 · 2–8 人 · 每局 2 分钟</p>
+            <div id="lobbyEntryNotice" class="form-notice hidden" role="alert"></div>
+            <form id="joinForm" class="lobby-form" novalidate>
+              <label class="field" for="playerName">
+                <span>你的昵称</span>
+                <input id="playerName" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="例如：阿古" />
+              </label>
+              <label id="lobbyCodeField" class="field" for="roomCodeInput">
+                <span>房间码 <em>加入时填写</em></span>
+                <input
+                  id="roomCodeInput"
+                  type="text"
+                  maxlength="4"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                  placeholder="4 位字母"
+                />
+              </label>
+              <div class="lobby-entry-actions">
+                <button id="createRoomBtn" class="btn primary" type="button">创建房间</button>
+                <button id="joinRoomBtn" class="btn coop" type="submit">加入房间</button>
+              </div>
+            </form>
+            <p id="lobbyConnectStatus" class="lobby-status">正在连接主机…</p>
+            <p class="lobby-tip">
+              房主先在自己的电脑运行 <code>npm run lan</code>。其余同事不用安装任何东西，用 Chrome / Edge
+              打开邀请链接即可。
+            </p>
+          </div>
+
+          <div id="lobbyRoom" class="lobby-room hidden">
+            <div class="lobby-room-head">
+              <div>
+                <div class="mini-label">房间码</div>
+                <div id="lobbyRoomCode" class="lobby-code">----</div>
+              </div>
+              <div class="lobby-round-info">
+                <span class="mini-label">本局</span>
+                <span id="lobbyRoundText">2 分钟 · 一起跑</span>
+              </div>
+            </div>
+            <div class="invite-box">
+              <label class="field-label" for="inviteLink">把邀请链接发给同一 WiFi 下的同事</label>
+              <div class="invite-row">
+                <input id="inviteLink" class="invite-link" type="text" readonly />
+                <button id="copyInviteBtn" class="btn coop small" type="button">复制链接</button>
+              </div>
+            </div>
+            <div class="lobby-players-head">
+              <span>已入队 <b id="lobbyPlayerCount">1</b> / 8</span>
+              <span>每人一台电脑 · 键盘操作</span>
+            </div>
+            <ul id="lobbyPlayers" class="lobby-players"></ul>
+            <p id="lobbyRoomNotice" class="form-notice hidden" role="alert"></p>
+            <div class="lobby-room-actions">
+              <button id="startCoopBtn" class="btn primary" type="button">
+                开始并肩跑 <span class="keycap">Enter</span>
+              </button>
+              <p id="lobbyWaitHost" class="lobby-wait hidden">等房主开始，倒计时后会自动进入。</p>
+            </div>
+            <div class="lobby-footnote">至少 2 人才能出发。开局后暂时不能加入新同事；本局结束时全队自动结算。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================= CO-OP COUNTDOWN ======================= -->
+      <div id="coopCountdown" class="coop-countdown hidden" aria-live="assertive">
+        <div class="coop-countdown-eyebrow">并肩出发</div>
+        <div id="coopCountdownNum" class="coop-countdown-num">3</div>
+        <div class="coop-countdown-sub">保持队形，一起穿过古庙</div>
+      </div>
 
       <!-- ======================= PAUSE ======================= -->
       <section id="pauseScreen" class="overlay dim-overlay hidden">
@@ -167,6 +269,29 @@
           <div class="btn-stack">
             <button id="retryBtn" class="btn primary" type="button">再跑一次 <span class="keycap">Enter</span></button>
             <button id="homeBtn" class="btn text" type="button">回到标题</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================= CO-OP RESULTS ======================= -->
+      <section id="coopResultScreen" class="overlay dim-overlay hidden">
+        <div class="panel coop-result-panel">
+          <div class="over-eyebrow">并肩跑 · 本局结束</div>
+          <h2>一起抵达终点</h2>
+          <div id="coopWinner" class="coop-winner"></div>
+          <div class="coop-team-result">
+            <span>团队总分</span>
+            <b id="coopResultTeam">0</b>
+          </div>
+          <ol id="coopResultList" class="coop-result-list"></ol>
+          <p class="coop-result-rule">个人得分 = 共同距离 + 金币 × 10 − 撞倒 × 25</p>
+          <p id="coopResultNotice" class="form-notice hidden" role="alert"></p>
+          <div class="btn-stack">
+            <button id="coopRematchBtn" class="btn primary" type="button">
+              再来一局 <span class="keycap">Enter</span>
+            </button>
+            <p id="coopWaitHost" class="coop-wait-host hidden">等待房主开始下一局…</p>
+            <button id="coopLeaveBtn" class="btn text" type="button">离开房间，回到标题</button>
           </div>
         </div>
       </section>

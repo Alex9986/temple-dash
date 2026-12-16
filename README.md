@@ -39,7 +39,9 @@
 
 ## 立即游玩
 
-当前机器上已经起好了预览服务：**<http://127.0.0.1:4173>**
+- 线上版（GitHub Pages）：**<https://alex9986.github.io/temple-dash/>**
+- 仓库：**<https://github.com/Alex9986/temple-dash>**
+- 本机预览：<http://127.0.0.1:4173>
 
 重新启动 / 本地开发：
 
@@ -50,6 +52,8 @@ npm run dev        # http://127.0.0.1:5173
 npm run build      # 产物在 dist/
 npm run preview    # http://127.0.0.1:4173
 ```
+
+`docs/` 是给 GitHub Pages 用的构建副本（`npm run build` 后把 `dist/` 复制到 `docs/`，并保留 `docs/.nojekyll`）。
 
 需要支持 WebGL 2 的现代浏览器（Chrome / Edge / Safari / Firefox 均可）。首次点击“开始奔跑”后才会启用声音（浏览器要求用户手势）。
 
@@ -102,6 +106,8 @@ npm run preview    # http://127.0.0.1:4173
 ```
 temple-dash/
 ├─ index.html           页面、HUD 与标题 / 暂停 / 结算浮层
+├─ docs/                GitHub Pages 线上版（dist 的副本，相对路径资源）
+├─ dist/                本地构建产物
 ├─ src/
 │  ├─ main.js           游戏状态机、输入、碰撞、摄像机、HUD 绑定
 │  ├─ world.js          无尽赛道生成、机关 / 金币 / 道具、场景装饰、回收

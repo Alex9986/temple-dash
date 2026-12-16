@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0b1512" />
+    <meta name="description" content="古庙狂奔 Temple Dash —— 一个受神庙逃亡启发的 3D 无尽跑酷小游戏。" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23efb44c' stroke='%238a5a1d' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='15' fill='none' stroke='%23fff0c0' stroke-width='4'/%3E%3C/svg%3E"
+    />
+    <title>古庙狂奔 · Temple Dash</title>
+    <script type="module" crossorigin src="./assets/index-C2dN1SPt.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DXMbage1.css">
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game" aria-label="古庙狂奔 游戏画面"></canvas>
+      <div class="vignette" aria-hidden="true"></div>
+
+      <!-- ======================= HUD ======================= -->
+      <div id="hud" class="hidden">
+        <div class="hud-top">
+          <div class="score-box">
+            <div class="mini-label">分数 · SCORE</div>
+            <div id="score" class="score-value">0</div>
+            <div class="score-sub"><span id="distance">0</span> m</div>
+          </div>
+
+          <div class="hud-center">
+            <div class="coin-pill" aria-label="金币">
+              <span class="coin-glyph"></span>
+              <span id="coinCount">0</span>
+            </div>
+            <div class="best-pill">最佳 <span id="bestTop">0</span></div>
+            <div class="powerup-bar">
+              <div id="magnetChip" class="power-chip magnet hidden">
+                <span class="chip-title">磁铁</span><span id="magnetTime" class="chip-time">0.0s</span>
+              </div>
+              <div id="shieldChip" class="power-chip shield hidden">
+                <span class="chip-title">护盾</span><span id="shieldTime" class="chip-time">0.0s</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-actions">
+            <button id="muteBtn" class="icon-btn" type="button" aria-label="开关声音" title="开关声音">
+              <svg class="ico ico-sound" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
+                <path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+              </svg>
+              <svg class="ico ico-muted" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
+                <path d="M16.5 9.5l5 5m0-5l-5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button id="pauseBtn" class="icon-btn" type="button" aria-label="暂停" title="暂停 (P)">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="6.5" y="5" width="3.6" height="14" rx="1" fill="currentColor" />
+                <rect x="13.9" y="5" width="3.6" height="14" rx="1" fill="currentColor" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="toast" class="toast"></div>
+
+        <div id="hint" class="hint">
+          <span class="desk"><kbd>←</kbd><kbd>→</kbd> 换道　<kbd>↑</kbd> 跳跃　<kbd>↓</kbd> 滑铲　<em>弯道自动转向</em></span>
+          <span class="mob">左右滑动换道　上滑跳跃　下滑滑铲　<em>弯道自动转向</em></span>
+        </div>
+      </div>
+
+      <!-- ======================= TITLE ======================= -->
+      <section id="titleScreen" class="overlay title-overlay">
+        <div class="title-panel">
+          <div class="title-eyebrow">
+            <span class="rule"></span>
+            <span>失落神庙 · 无尽跑酷</span>
+          </div>
+          <h1 class="logo">
+            <span class="logo-a">古庙</span><span class="logo-b">狂奔</span>
+          </h1>
+          <div class="logo-en">TEMPLE DASH</div>
+          <p class="tagline">穿过失落的神庙，弯道自会带你转向，在横木、石梁与断柱之间一路狂奔。</p>
+
+          <button id="startBtn" class="btn primary" type="button">
+            <span>开始奔跑</span>
+            <span class="keycap">Enter</span>
+          </button>
+
+          <div class="controls-grid">
+            <div class="ctrl desk-only">
+              <div class="ctrl-keys"><kbd>←</kbd><kbd>→</kbd></div>
+              <div class="ctrl-text"><b>左右换道</b><span>躲开断柱与石像</span></div>
+            </div>
+            <div class="ctrl desk-only">
+              <div class="ctrl-keys"><kbd>↑</kbd><span class="or">/</span><kbd>空格</kbd></div>
+              <div class="ctrl-text"><b>跳跃</b><span>越过横木与机关</span></div>
+            </div>
+            <div class="ctrl desk-only">
+              <div class="ctrl-keys"><kbd>↓</kbd></div>
+              <div class="ctrl-text"><b>滑铲</b><span>从石梁与藤蔓下钻过</span></div>
+            </div>
+            <div class="ctrl mob-only">
+              <div class="ctrl-keys"><kbd class="wide">左右滑动</kbd></div>
+              <div class="ctrl-text"><b>左右换道</b><span>躲开断柱与石像</span></div>
+            </div>
+            <div class="ctrl mob-only">
+              <div class="ctrl-keys"><kbd class="wide">向上滑动</kbd></div>
+              <div class="ctrl-text"><b>跳跃</b><span>越过横木与机关</span></div>
+            </div>
+            <div class="ctrl mob-only">
+              <div class="ctrl-keys"><kbd class="wide">向下滑动</kbd></div>
+              <div class="ctrl-text"><b>滑铲</b><span>从石梁与藤蔓下钻过</span></div>
+            </div>
+          </div>
+
+          <div class="title-foot">
+            <div class="best-line">最佳成绩 <b id="titleBest">0</b></div>
+            <div class="seal" aria-hidden="true">奔</div>
+          </div>
+        </div>
+        <div class="title-credit">原创致敬作品 · 无商业用途</div>
+      </section>
+
+      <!-- ======================= PAUSE ======================= -->
+      <section id="pauseScreen" class="overlay dim-overlay hidden">
+        <div class="panel">
+          <div class="mini-label">TEMPLE DASH</div>
+          <h2>已暂停</h2>
+          <p class="panel-sub">喘口气，神庙不会跑。</p>
+          <div class="btn-stack">
+            <button id="resumeBtn" class="btn primary" type="button">继续奔跑 <span class="keycap">P</span></button>
+            <button id="restartBtn" class="btn ghost" type="button">重新开始</button>
+            <button id="pauseHomeBtn" class="btn text" type="button">回到标题</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================= GAME OVER ======================= -->
+      <section id="overScreen" class="overlay dim-overlay hidden">
+        <div class="panel over-panel">
+          <div class="over-top">
+            <div class="over-eyebrow" id="overReason">被横木绊倒了</div>
+            <h2>旅程终结</h2>
+          </div>
+          <div class="score-hero">
+            <span id="finalScore">0</span><small>分</small>
+            <div id="newBest" class="new-best hidden">新纪录</div>
+          </div>
+          <div class="over-stats">
+            <div class="stat">
+              <span class="stat-label">距离</span>
+              <b><span id="finalDistance">0</span><small>m</small></b>
+            </div>
+            <div class="stat">
+              <span class="stat-label">金币</span>
+              <b><span id="finalCoins">0</span><small>枚</small></b>
+            </div>
+            <div class="stat">
+              <span class="stat-label">最佳</span>
+              <b><span id="finalBest">0</span><small>分</small></b>
+            </div>
+          </div>
+          <div class="btn-stack">
+            <button id="retryBtn" class="btn primary" type="button">再跑一次 <span class="keycap">Enter</span></button>
+            <button id="homeBtn" class="btn text" type="button">回到标题</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+  </body>
+</html>

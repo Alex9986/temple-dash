@@ -1,0 +1,965 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  LANE_WIDTH,
+  ROAD_WIDTH,
+  clamp,
+  speedAtDistance,
+  normalizeAngle,
+} from './config.js';
+import { makeStoneTexture, makeWoodTexture, makeGlowTexture, makeGroundTexture } from './textures.js';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const randInt = (a, b) => Math.floor(rand(a, b + 1));
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const ALL_LANES = [-1, 0, 1];
+
+/**
+ * Generates the endless path: track sections, set dressing, coins and hazards.
+ * All section meshes live in a local frame where forward is -Z.
+ */
+export class World {
+  constructor(scene) {
+    this.root = new THREE.Group();
+    this.root.name = 'world';
+    scene.add(this.root);
+
+    this.tex = {
+      stone: makeStoneTexture(),
+      wood: makeWoodTexture(),
+      glow: makeGlowTexture(),
+      ground: makeGroundTexture(),
+    };
+    this.tex.ground.repeat.set(34, 17);
+    this._makeMaterials();
+    this._makeGeometries();
+    this._makeTemplates();
+
+    this.sections = [];
+    this.entities = [];
+    this.tail = null;
+    this.reset();
+  }
+
+  _makeMaterials() {
+    this.mats = {
+      floor: new THREE.MeshStandardMaterial({ map: this.tex.stone, roughness: 0.96, metalness: 0 }),
+      ground: new THREE.MeshStandardMaterial({
+        map: this.tex.ground,
+        color: '#9ba795',
+        roughness: 1,
+      }),
+      curb: new THREE.MeshStandardMaterial({ color: '#6b5c46', roughness: 0.95 }),
+      inlay: new THREE.MeshStandardMaterial({
+        color: '#b88c47',
+        roughness: 0.5,
+        metalness: 0.35,
+        emissive: '#3d2a10',
+        emissiveIntensity: 0.7,
+      }),
+      wood: new THREE.MeshStandardMaterial({ map: this.tex.wood, roughness: 0.9 }),
+      woodDark: new THREE.MeshStandardMaterial({ color: '#3f2a1b', roughness: 0.95 }),
+      stone: new THREE.MeshStandardMaterial({ color: '#7e7361', roughness: 0.95, flatShading: true }),
+      stoneDark: new THREE.MeshStandardMaterial({ color: '#514739', roughness: 0.95, flatShading: true }),
+      stoneMoss: new THREE.MeshStandardMaterial({ color: '#56633d', roughness: 1, flatShading: true }),
+      gold: new THREE.MeshStandardMaterial({
+        color: '#f2b43c',
+        roughness: 0.32,
+        metalness: 0.65,
+        emissive: '#7a4b0b',
+        emissiveIntensity: 0.55,
+      }),
+      leafA: new THREE.MeshStandardMaterial({ color: '#2d6a3a', roughness: 0.9, flatShading: true }),
+      leafB: new THREE.MeshStandardMaterial({ color: '#3f8248', roughness: 0.9, flatShading: true }),
+      leafC: new THREE.MeshStandardMaterial({ color: '#1f4c35', roughness: 0.9, flatShading: true }),
+      trunk: new THREE.MeshStandardMaterial({ color: '#4a3423', roughness: 1, flatShading: true }),
+      rune: new THREE.MeshBasicMaterial({ color: '#ffc65c' }),
+      vine: new THREE.MeshStandardMaterial({ color: '#3c6b3a', roughness: 0.95, flatShading: true }),
+      magnet: new THREE.MeshStandardMaterial({
+        color: '#e2574c',
+        roughness: 0.4,
+        metalness: 0.4,
+        emissive: '#5c1410',
+        emissiveIntensity: 0.8,
+      }),
+      shieldGem: new THREE.MeshStandardMaterial({
+        color: '#6ac8ff',
+        roughness: 0.25,
+        metalness: 0.4,
+        emissive: '#164e6e',
+        emissiveIntensity: 0.9,
+      }),
+      grass: new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        roughness: 1,
+        flatShading: true,
+        side: THREE.DoubleSide,
+      }),
+      banner: new THREE.MeshStandardMaterial({
+        color: '#8f3026',
+        roughness: 0.92,
+        emissive: '#2c0906',
+        emissiveIntensity: 0.8,
+      }),
+    };
+  }
+
+  _makeGeometries() {
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const taper = new THREE.CylinderGeometry(0.72, 1, 1, 8);
+    const cyl = new THREE.CylinderGeometry(1, 1, 1, 10);
+    const flat = new THREE.PlaneGeometry(1, 1);
+    flat.rotateX(-Math.PI / 2);
+    const torus = new THREE.TorusGeometry(0.32, 0.1, 8, 20);
+    const coinCore = new THREE.CylinderGeometry(0.2, 0.2, 0.05, 16);
+    coinCore.rotateX(Math.PI / 2);
+    this.geos = {
+      box,
+      taper,
+      cyl,
+      flat,
+      torus,
+      coinCore,
+      ico: new THREE.IcosahedronGeometry(1, 0),
+      sphere: new THREE.SphereGeometry(1, 10, 8),
+      cone: new THREE.ConeGeometry(1, 1, 6),
+    };
+    const tuft = new THREE.ConeGeometry(0.14, 1, 5, 1, true);
+    tuft.translate(0, 0.5, 0);
+    this.geos.tuft = tuft;
+  }
+
+  _makeTemplates() {
+    const g = this.geos;
+    const m = this.mats;
+    const add = (parent, geo, material, sx, sy, sz, x, y, z) => {
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.scale.set(sx, sy, sz);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    // --- palm ---
+    const palm = new THREE.Group();
+    add(palm, g.taper, m.trunk, 0.26, 5.4, 0.26, 0, 2.7, 0);
+    for (let i = 0; i < 7; i++) {
+      const pivot = new THREE.Group();
+      pivot.position.set(0, 5.25, 0);
+      pivot.rotation.y = (i / 7) * Math.PI * 2 + rand(-0.2, 0.2);
+      const leaf = add(pivot, g.sphere, i % 2 ? m.leafB : m.leafA, 1.7, 0.13, 0.44, 1.0, 0, 0);
+      leaf.rotation.z = -0.28;
+      palm.add(pivot);
+    }
+    this.templates = [palm];
+
+    // --- broadleaf tree ---
+    const broad = new THREE.Group();
+    add(broad, g.taper, m.trunk, 0.3, 4.0, 0.3, 0, 2.0, 0);
+    add(broad, g.ico, m.leafC, 1.7, 1.25, 1.7, 0, 4.7, 0);
+    add(broad, g.ico, m.leafA, 1.25, 0.95, 1.2, 0.85, 4.15, 0.5);
+    add(broad, g.ico, m.leafB, 1.1, 0.85, 1.05, -0.8, 4.3, -0.35);
+    add(broad, g.ico, m.leafC, 0.95, 0.8, 0.95, 0.1, 5.45, -0.3);
+    this.templates.push(broad);
+
+    // --- fern bush ---
+    const bush = new THREE.Group();
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const leaf = add(
+        bush,
+        g.cone,
+        i % 2 ? m.leafB : m.leafA,
+        rand(0.35, 0.5),
+        rand(1.0, 1.7),
+        rand(0.35, 0.5),
+        Math.cos(a) * 0.33,
+        rand(0.5, 0.8),
+        Math.sin(a) * 0.33,
+      );
+      leaf.rotation.z = Math.cos(a) * 0.35;
+      leaf.rotation.x = -Math.sin(a) * 0.35;
+    }
+    this.templates.push(bush);
+
+    // --- mossy boulder / ruin ---
+    const ruin = new THREE.Group();
+    add(ruin, g.ico, m.stone, 1.15, 0.8, 1.0, 0, 0.55, 0);
+    add(ruin, g.box, m.stoneDark, 1.2, 0.35, 0.7, 0.55, 1.0, 0.1).rotation.y = 0.4;
+    add(ruin, g.ico, m.stoneMoss, 0.6, 0.28, 0.55, -0.35, 1.14, 0.1);
+    this.templates.push(ruin);
+  }
+
+  reset() {
+    for (const sec of this.sections) {
+      this.root.remove(sec.group);
+      for (const geo of sec.disposable) geo.dispose();
+    }
+    this.sections.length = 0;
+    this.entities.length = 0;
+    this.tail = {
+      s: 0,
+      index: 0,
+      heading: 0,
+      start: new THREE.Vector3(0, 0, 0),
+    };
+    this.lastTurns = [];
+    this.generateNext();
+  }
+
+  _chooseTurn(heading) {
+    const recent = this.lastTurns.slice(-2);
+    let turn;
+    if (heading > 1.15) turn = -1;
+    else if (heading < -1.15) turn = 1;
+    else if (heading > 0.35) turn = Math.random() < 0.64 ? -1 : 1;
+    else if (heading < -0.35) turn = Math.random() < 0.64 ? 1 : -1;
+    else turn = Math.random() < 0.5 ? 1 : -1;
+
+    if (recent.length === 2 && recent[0] === turn && recent[1] === turn) turn = -turn;
+    return turn;
+  }
+
+  generateNext() {
+    const tail = this.tail;
+    const index = tail.index;
+    // Vary the rhythm: short, medium and long corridors, never the same
+    // size twice in a row. (Every section ends in a corner now — no straights.)
+    let length = 64;
+    if (index > 0) {
+      const prevLen = this.sections[this.sections.length - 1].length;
+      const roll = Math.random();
+      if (roll < 0.32) length = randInt(54, 66);
+      else if (roll < 0.76) length = randInt(76, 92);
+      else length = randInt(100, 122);
+      if (Math.abs(length - prevLen) < 10) {
+        length += length < prevLen ? 18 : -18;
+      }
+      length = clamp(Math.round(length), 50, 132);
+    }
+    const turn = this._chooseTurn(tail.heading);
+    const prevTurn = index === 0 ? 0 : this.lastTurns[index - 1] || 0;
+    this.lastTurns.push(turn);
+
+    const forward = new THREE.Vector3(Math.sin(tail.heading), 0, -Math.cos(tail.heading));
+    const right = new THREE.Vector3(Math.cos(tail.heading), 0, Math.sin(tail.heading));
+
+    const group = new THREE.Group();
+    group.position.copy(tail.start);
+    group.rotation.y = -tail.heading;
+    this.root.add(group);
+
+    const sec = {
+      index,
+      startS: tail.s,
+      endS: tail.s + length,
+      length,
+      start: tail.start.clone(),
+      heading: tail.heading,
+      forward,
+      right,
+      turn,
+      prevTurn,
+      turnDone: false,
+      group,
+      disposable: [],
+      flames: [],
+    };
+
+    this.sections.push(sec);
+    this._buildTrack(sec);
+    this._decorate(sec);
+    this._populate(sec);
+
+    const nextHeading = normalizeAngle(tail.heading + turn * (Math.PI / 2));
+    this.tail = {
+      s: tail.s + length,
+      index: index + 1,
+      heading: nextHeading,
+      start: tail.start.clone().addScaledVector(forward, length),
+    };
+    return sec;
+  }
+
+  ensureAhead(s, ahead) {
+    while (this.tail.s < s + ahead) this.generateNext();
+  }
+
+  sectionAt(s) {
+    for (const sec of this.sections) {
+      if (s < sec.endS) return sec;
+    }
+    return this.sections[this.sections.length - 1];
+  }
+
+  pointAt(s, out) {
+    const sec = this.sectionAt(s);
+    const d = clamp(s - sec.startS, 0, sec.length);
+    return out.copy(sec.start).addScaledVector(sec.forward, d);
+  }
+
+  /** Remove old sections and their meshes. Returns how many were shifted off the front. */
+  cleanup(s) {
+    let removed = 0;
+    while (this.sections.length > 2 && this.sections[0].endS < s - 24) {
+      const sec = this.sections.shift();
+      this.root.remove(sec.group);
+      for (const geo of sec.disposable) geo.dispose();
+      removed++;
+    }
+    return removed;
+  }
+
+  // -------------------------------------------------------------- building
+
+  _box(group, material, sx, sy, sz, x, y, z, ry = 0) {
+    const mesh = new THREE.Mesh(this.geos.box, material);
+    mesh.scale.set(sx, sy, sz);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = ry;
+    mesh.castShadow = true;
+    group.add(mesh);
+    return mesh;
+  }
+
+  _addFlame(sec, x, y, z) {
+    const mat = new THREE.SpriteMaterial({
+      map: this.tex.glow,
+      color: 0xffb347,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.9,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x, y, z);
+    const size = rand(1.8, 2.5);
+    sprite.scale.setScalar(size);
+    sec.group.add(sprite);
+    sec.flames.push({ sprite, phase: rand(0, 10), base: size });
+  }
+
+  _buildTrack(sec) {
+    const g = sec.group;
+    const len = sec.length;
+    const w = ROAD_WIDTH;
+    const H = w / 2;
+    // The last / first H metres of a section are replaced by a shared corner
+    // pad (see _buildCorner) so the two roads meet without any overlap or gap.
+    const insetStart = sec.prevTurn !== 0 ? H : 0;
+    const insetEnd = sec.turn !== 0 ? H : 0;
+    const floorLen = len - insetStart - insetEnd;
+    const floorMidZ = -(insetStart + floorLen / 2);
+
+    // dark jungle floor underneath
+    const ground = new THREE.Mesh(this.geos.flat, this.mats.ground);
+    ground.scale.set(360, 1, len + 90);
+    ground.position.set(0, -0.44, -len / 2);
+    g.add(ground);
+
+    // stone road
+    const floorGeo = new THREE.PlaneGeometry(w, floorLen, 1, 1);
+    floorGeo.rotateX(-Math.PI / 2);
+    const uv = floorGeo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(
+        i,
+        uv.getX(i) * (w / 3.4),
+        uv.getY(i) * (floorLen / 3.4) + insetStart / 3.4,
+      );
+    }
+    const floor = new THREE.Mesh(floorGeo, this.mats.floor);
+    floor.position.set(0, 0, floorMidZ);
+    floor.receiveShadow = true;
+    g.add(floor);
+    sec.disposable.push(floorGeo);
+
+    // glowing inlay strips
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(this.geos.flat, this.mats.inlay);
+      strip.scale.set(0.1, 1, Math.max(0.5, floorLen - 0.4));
+      strip.position.set(side * (w / 2 - 0.36), 0.015, floorMidZ);
+      g.add(strip);
+    }
+
+    // curbs
+    for (const side of [-1, 1]) {
+      const curb = this._box(
+        g,
+        this.mats.curb,
+        0.5,
+        0.34,
+        floorLen,
+        side * (w / 2 + 0.3),
+        0.15,
+        floorMidZ,
+      );
+      curb.castShadow = false;
+      curb.receiveShadow = true;
+      // outer lip
+      this._box(
+        g,
+        this.mats.stoneDark,
+        0.58,
+        0.22,
+        floorLen,
+        side * (w / 2 + 0.72),
+        0.07,
+        floorMidZ,
+      ).castShadow = false;
+    }
+
+    // columns & torches (kept away from both ends so corners stay readable)
+    for (let z = -(insetStart + 6.5); z > -(len - insetEnd - 6.5); z -= 10.5) {
+      for (const side of [-1, 1]) {
+        if (Math.random() < 0.28) continue;
+        const x = side * (w / 2 + 0.98);
+        const intact = Math.random() < 0.6;
+        const base = this._box(g, this.mats.stoneDark, 1.0, 0.32, 1.0, x, 0.16, z);
+        base.receiveShadow = true;
+        if (intact) {
+          const shaft = new THREE.Mesh(this.geos.cyl, this.mats.stone);
+          shaft.scale.set(0.28, 2.75, 0.28);
+          shaft.position.set(x, 1.68, z);
+          shaft.castShadow = true;
+          g.add(shaft);
+          const cap = this._box(g, this.mats.stoneDark, 0.82, 0.22, 0.82, x, 3.15, z);
+          cap.castShadow = true;
+          // brazier bowl + flame
+          const bowl = new THREE.Mesh(this.geos.cyl, this.mats.stoneDark);
+          bowl.scale.set(0.32, 0.22, 0.32);
+          bowl.position.set(x, 3.42, z);
+          g.add(bowl);
+          this._addFlame(sec, x, 3.85, z);
+        } else {
+          const h = rand(0.55, 1.5);
+          const shaft = new THREE.Mesh(this.geos.cyl, this.mats.stone);
+          shaft.scale.set(0.28, h, 0.28);
+          shaft.position.set(x, 0.3 + h / 2, z);
+          shaft.rotation.z = rand(-0.12, 0.12);
+          shaft.castShadow = true;
+          g.add(shaft);
+          // mossy top
+          const top = new THREE.Mesh(this.geos.ico, this.mats.stoneMoss);
+          top.scale.set(0.35, 0.18, 0.35);
+          top.position.set(x, 0.34 + h, z);
+          g.add(top);
+        }
+      }
+    }
+
+    // a broken arch every now and then for silhouette interest
+    if (Math.random() < 0.35 && floorLen > 26) {
+      const z = floorMidZ + rand(-0.22, 0.22) * floorLen;
+      const x = (w / 2 + 1.0) * (Math.random() < 0.5 ? -1 : 1);
+      for (let i = 0; i < 4; i++) {
+        this._box(
+          g,
+          i % 2 ? this.mats.stoneDark : this.mats.stone,
+          0.65 - i * 0.08,
+          0.7,
+          0.8,
+          x - Math.sign(x) * i * 0.36,
+          0.35 + i * 0.68,
+          z,
+          rand(-0.06, 0.06),
+        );
+      }
+    }
+
+    if (sec.turn !== 0) this._buildCorner(sec);
+
+    // an entry courtyard behind the start line, so the camera never sees a hole
+    if (sec.index === 0) {
+      const padLen = 20;
+      const padGeo = new THREE.PlaneGeometry(w, padLen, 1, 1);
+      padGeo.rotateX(-Math.PI / 2);
+      const puv = padGeo.attributes.uv;
+      for (let i = 0; i < puv.count; i++) {
+        puv.setXY(i, puv.getX(i) * (w / 3.4), puv.getY(i) * (padLen / 3.4));
+      }
+      const padFloor = new THREE.Mesh(padGeo, this.mats.floor);
+      padFloor.position.set(0, 0.002, padLen / 2);
+      padFloor.receiveShadow = true;
+      g.add(padFloor);
+      sec.disposable.push(padGeo);
+
+      const padGround = new THREE.Mesh(this.geos.flat, this.mats.ground);
+      padGround.scale.set(360, 1, padLen + 90);
+      padGround.position.set(0, -0.43, padLen / 2);
+      g.add(padGround);
+
+      for (const side of [-1, 1]) {
+        this._box(g, this.mats.curb, 0.5, 0.34, padLen, side * (w / 2 + 0.3), 0.15, padLen / 2);
+        this._box(g, this.mats.stoneDark, 0.58, 0.22, padLen, side * (w / 2 + 0.72), 0.07, padLen / 2);
+      }
+
+      // grand gateway at the start
+      for (const side of [-1, 1]) {
+        const x = side * (w / 2 + 1.05);
+        this._box(g, this.mats.stoneDark, 1.3, 0.5, 1.3, x, 0.25, 3.4);
+        const shaft = new THREE.Mesh(this.geos.cyl, this.mats.stone);
+        shaft.scale.set(0.42, 4.3, 0.42);
+        shaft.position.set(x, 2.6, 3.4);
+        shaft.castShadow = true;
+        g.add(shaft);
+        this._box(g, this.mats.stoneDark, 1.05, 0.35, 1.05, x, 4.95, 3.4);
+        this._addFlame(sec, x, 5.65, 3.4);
+        // hanging banner-ish panels
+        this._box(g, this.mats.banner, 0.5, 0.9, 0.06, x - side * 0.52, 4.25, 3.4);
+        this._box(g, this.mats.inlay, 0.58, 0.07, 0.09, x - side * 0.52, 4.73, 3.4);
+      }
+      this._box(g, this.mats.stoneDark, w + 4.4, 0.55, 1.0, 0, 5.35, 3.4);
+      this._box(g, this.mats.inlay, w - 0.8, 0.08, 1.04, 0, 5.2, 3.38);
+    }
+  }
+
+  /**
+   * A rounded corner pad that joins the incoming and outgoing roads.
+   *
+   * Coordinates here are (u, f): u = local x (right), f = forward along the
+   * incoming road. The inner corner of the bend is (d*H, -H); the pad is a
+   * 90° fan around it with radius 2H. Both adjacent floors are shortened by
+   * H, so the pad's radial edges meet their floor edges EXACTLY (same UVs on
+   * the incoming seam) — no overlap, no gap, no z-fighting.
+   * The outer border is a curved stone curb in place of the old crossing boxes.
+   */
+  _buildCorner(sec) {
+    const w = ROAD_WIDTH;
+    const H = w / 2;
+    const R = 2 * H;
+    const len = sec.length;
+    const d = sec.turn; // +1 = right turn, -1 = left turn
+    const g = sec.group;
+    const cx = d * H;
+    const cf = -H;
+    const a0 = d > 0 ? Math.PI : 0;
+    const a1 = Math.PI / 2;
+    const zOf = (f) => -len - f;
+    const N = 26;
+
+    const pos = [cx, 0, zOf(cf)];
+    const uvs = [(cx + H) / 3.4, -zOf(cf) / 3.4];
+    const idx = [];
+    for (let i = 0; i <= N; i++) {
+      const a = a0 + (a1 - a0) * (i / N);
+      const u = cx + Math.cos(a) * R;
+      const f = cf + Math.sin(a) * R;
+      pos.push(u, 0, zOf(f));
+      uvs.push((u + H) / 3.4, -zOf(f) / 3.4);
+    }
+    for (let i = 1; i <= N; i++) idx.push(0, i, i + 1);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    if (geo.attributes.normal.getY(0) < 0) {
+      for (let i = 0; i < idx.length; i += 3) {
+        const t = idx[i + 1];
+        idx[i + 1] = idx[i + 2];
+        idx[i + 2] = t;
+      }
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+    }
+    const pad = new THREE.Mesh(geo, this.mats.floor);
+    pad.receiveShadow = true;
+    g.add(pad);
+    sec.disposable.push(geo);
+
+    // Curved outer curb + its lower outer lip. The overlapping short box
+    // segments are merged into ONE mesh per material (instead of ~20 meshes)
+    // to keep draw calls low.
+    const segs = 10;
+    const arcSpan = Math.PI / 2;
+    const curbParts = [];
+    const lipParts = [];
+    const m4 = new THREE.Matrix4();
+    const quat = new THREE.Quaternion();
+    const euler = new THREE.Euler();
+    const scaleV = new THREE.Vector3();
+    const posV = new THREE.Vector3();
+    for (let i = 0; i < segs; i++) {
+      const a = a0 + (a1 - a0) * ((i + 0.5) / segs);
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      quat.setFromEuler(euler.set(0, a + Math.PI, 0));
+
+      let rr = R + 0.3;
+      let part = this.geos.box.clone();
+      m4.compose(
+        posV.set(cx + c * rr, 0.15, zOf(cf + s * rr)),
+        quat,
+        scaleV.set(0.5, 0.34, (arcSpan * rr * 1.08) / segs),
+      );
+      part.applyMatrix4(m4);
+      curbParts.push(part);
+
+      rr = R + 0.72;
+      part = this.geos.box.clone();
+      m4.compose(
+        posV.set(cx + c * rr, 0.07, zOf(cf + s * rr)),
+        quat,
+        scaleV.set(0.58, 0.22, (arcSpan * rr * 1.08) / segs),
+      );
+      part.applyMatrix4(m4);
+      lipParts.push(part);
+    }
+    for (const [parts, material] of [
+      [curbParts, this.mats.curb],
+      [lipParts, this.mats.stoneDark],
+    ]) {
+      const merged = mergeGeometries(parts, false);
+      for (const p of parts) p.dispose();
+      const mesh = new THREE.Mesh(merged, material);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+      sec.disposable.push(merged);
+    }
+
+    // pedestal hiding the inner corner where the two straight curbs meet
+    // gold threshold bands make both pad-to-floor seams look deliberate
+    this._box(g, this.mats.inlay, w - 0.9, 0.035, 0.28, 0, 0.03, -len + H);
+    this._box(g, this.mats.inlay, 0.28, 0.035, w - 0.9, d * H, 0.03, -len);
+
+    const px = d * (H + 0.52);
+    const pz = -len + H + 0.52;
+    this._box(g, this.mats.stoneDark, 1.08, 0.42, 1.08, px, 0.21, pz);
+    this._box(g, this.mats.stone, 0.8, 0.12, 0.8, px, 0.46, pz, 0.3);
+  }
+
+  _decorate(sec) {
+    const len = sec.length;
+    const w = ROAD_WIDTH;
+    const count = Math.round(len / 6);
+    for (let i = 0; i < count; i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const x = side * (w / 2 + rand(1.7, 12.5));
+      const z = -rand(8, len - 8);
+      const tpl = pick(this.templates);
+      const obj = tpl.clone(true);
+      const s = tpl === this.templates[2] ? rand(0.8, 1.5) : rand(0.85, 1.4);
+      obj.position.set(x, 0, z);
+      obj.rotation.y = rand(0, Math.PI * 2);
+      obj.scale.setScalar(s);
+      sec.group.add(obj);
+    }
+
+    // low bushes hugging the road edges now and then
+    for (let z = -rand(6, 14); z > -(len - 7); z -= rand(8, 14)) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const bush = this.templates[2].clone(true);
+      bush.scale.setScalar(rand(0.5, 0.85));
+      bush.rotation.y = rand(0, 6.28);
+      bush.position.set(side * (w / 2 + rand(1.1, 1.8)), 0, z);
+      sec.group.add(bush);
+    }
+
+    // grass tufts (one instanced draw call per section) make the forest floor
+    // feel less like an empty plane
+    const grassCount = Math.round(len * 1.15);
+    const grass = new THREE.InstancedMesh(this.geos.tuft, this.mats.grass, grassCount);
+    const dummy = new THREE.Object3D();
+    const palette = ['#38592e', '#466c35', '#557a3e', '#648347', '#7a7c45'].map(
+      (h) => new THREE.Color(h),
+    );
+    for (let i = 0; i < grassCount; i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      dummy.position.set(side * (w / 2 + rand(0.9, 14)), 0, -rand(3, len - 3));
+      dummy.rotation.set(0, rand(0, Math.PI * 2), 0);
+      const s = rand(0.5, 1.25);
+      dummy.scale.set(s, s * rand(0.85, 1.7), s);
+      dummy.updateMatrix();
+      grass.setMatrixAt(i, dummy.matrix);
+      grass.setColorAt(i, palette[Math.floor(Math.random() * palette.length)]);
+    }
+    grass.instanceMatrix.needsUpdate = true;
+    if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
+    grass.computeBoundingSphere();
+    sec.group.add(grass);
+  }
+
+  // ------------------------------------------------------------- entities
+
+  _coin(sec, d, lane, y, list) {
+    const group = new THREE.Group();
+    const ring = new THREE.Mesh(this.geos.torus, this.mats.gold);
+    ring.castShadow = false;
+    const core = new THREE.Mesh(this.geos.coinCore, this.mats.gold);
+    group.add(ring, core);
+    group.position.set(lane * LANE_WIDTH, y, -d);
+    group.rotation.y = rand(0, Math.PI);
+    sec.group.add(group);
+    const e = {
+      kind: 'coin',
+      s: sec.startS + d,
+      lane,
+      y,
+      mesh: group,
+      collected: false,
+      spin: rand(0, 6),
+    };
+    list.push(e);
+    return e;
+  }
+
+  _obstacle(sec, d, type, lanes, list) {
+    const group = new THREE.Group();
+    const span = lanes.length * LANE_WIDTH - 0.35;
+    // Blocks are built per lane below, so their group is always centred.
+    const centerX =
+      type === 'block'
+        ? 0
+        : lanes.length === 3
+          ? 0
+          : (lanes.reduce((a, b) => a + b, 0) / lanes.length) * LANE_WIDTH;
+    group.position.set(centerX, 0, -d);
+
+    if (type === 'low') {
+      const log = new THREE.Mesh(this.geos.cyl, this.mats.wood);
+      log.scale.set(0.33, span, 0.33);
+      log.rotation.z = Math.PI / 2;
+      log.position.y = 0.42;
+      log.castShadow = true;
+      group.add(log);
+      for (const side of [-1, 1]) {
+        this._box(group, this.mats.woodDark, 0.16, 0.62, 0.2, side * (span / 2 - 0.08), 0.31, 0);
+        const knob = new THREE.Mesh(this.geos.cyl, this.mats.woodDark);
+        knob.scale.set(0.2, 0.1, 0.2);
+        knob.rotation.z = Math.PI / 2;
+        knob.position.set(side * (span / 2 - 0.02), 0.42, 0);
+        group.add(knob);
+      }
+      // little moss tufts
+      for (let i = 0; i < 3; i++) {
+        const moss = new THREE.Mesh(this.geos.ico, this.mats.stoneMoss);
+        moss.scale.set(0.16, 0.08, 0.16);
+        moss.position.set(rand(-span / 2 + 0.4, span / 2 - 0.4), 0.72, rand(-0.12, 0.12));
+        group.add(moss);
+      }
+    } else if (type === 'high') {
+      const beam = this._box(group, this.mats.stoneDark, span, 0.34, 0.46, 0, 2.0, 0);
+      beam.castShadow = true;
+      // stone trim
+      this._box(group, this.mats.stone, span * 0.94, 0.08, 0.54, 0, 2.2, 0);
+      // hanging vines: the clear "slide under me" read
+      const vines = Math.max(3, Math.round(span / 0.9));
+      for (let i = 0; i < vines; i++) {
+        const h = rand(0.45, 0.95);
+        const vine = this._box(
+          group,
+          this.mats.vine,
+          rand(0.06, 0.12),
+          h,
+          0.08,
+          -span / 2 + 0.3 + (i / (vines - 1)) * (span - 0.6) + rand(-0.08, 0.08),
+          1.8 - h / 2,
+          rand(-0.15, 0.15),
+        );
+        vine.rotation.z = rand(-0.14, 0.14);
+        // a leaf on the end
+        const leaf = new THREE.Mesh(this.geos.ico, this.mats.leafA);
+        leaf.scale.set(0.14, 0.08, 0.14);
+        leaf.position.copy(vine.position);
+        leaf.position.y -= h / 2;
+        group.add(leaf);
+      }
+    } else {
+      // 'block' — one broken guardian stump for EVERY blocked lane.
+      // (Previously multi-lane blocks were drawn as a single stump between
+      // lanes while the collision data blocked both lanes — a pillar you
+      // could appear to dodge and still hit. Silhouette now matches hitbox.)
+      for (const lane of lanes) {
+        const pillar = new THREE.Group();
+        pillar.position.x = lane * LANE_WIDTH;
+        group.add(pillar);
+
+        this._box(pillar, this.mats.stoneDark, 1.08, 0.36, 1.08, 0, 0.18, 0);
+        const shaft = new THREE.Mesh(this.geos.cyl, this.mats.stone);
+        shaft.scale.set(0.4, 1.45, 0.4);
+        shaft.position.y = 1.08;
+        shaft.castShadow = true;
+        pillar.add(shaft);
+        this._box(pillar, this.mats.stoneDark, 0.95, 0.26, 0.95, 0, 1.92, 0, 0.22);
+        this._box(pillar, this.mats.stoneMoss, 0.5, 0.12, 0.5, 0.15, 2.08, 0.1, 0.4);
+        // glowing rune eye
+        const eye = new THREE.Mesh(this.geos.box, this.mats.rune);
+        eye.scale.set(0.26, 0.06, 0.04);
+        eye.position.set(0, 1.22, 0.405);
+        pillar.add(eye);
+        const eye2 = new THREE.Mesh(this.geos.box, this.mats.rune);
+        eye2.scale.set(0.05, 0.24, 0.04);
+        eye2.position.set(0, 1.22, 0.405);
+        pillar.add(eye2);
+        // a small stone shard beside the base
+        const shard = new THREE.Mesh(this.geos.ico, this.mats.stoneDark);
+        shard.scale.set(0.28, 0.22, 0.3);
+        shard.position.set(0.55, 0.16, 0.35);
+        shard.rotation.y = 0.5;
+        pillar.add(shard);
+      }
+    }
+
+    sec.group.add(group);
+    const e = {
+      kind: 'obstacle',
+      type,
+      s: sec.startS + d,
+      lanes,
+      mesh: group,
+      collected: false,
+    };
+    list.push(e);
+    return e;
+  }
+
+  _powerup(sec, d, lane, type, list) {
+    const group = new THREE.Group();
+    group.position.set(lane * LANE_WIDTH, 1.25, -d);
+    if (type === 'magnet') {
+      const u = new THREE.TorusGeometry(0.28, 0.11, 8, 16, Math.PI);
+      const mag = new THREE.Mesh(u, this.mats.magnet);
+      mag.rotation.z = Math.PI;
+      mag.rotation.x = -0.3;
+      group.add(mag);
+      for (const side of [-1, 1]) {
+        const tip = new THREE.Mesh(this.geos.box, this.mats.gold);
+        tip.scale.set(0.22, 0.16, 0.22);
+        tip.position.set(side * 0.28, -0.02, 0);
+        group.add(tip);
+      }
+    } else {
+      const gem = new THREE.Mesh(this.geos.ico, this.mats.shieldGem);
+      gem.scale.set(0.33, 0.4, 0.33);
+      group.add(gem);
+      const ring = new THREE.Mesh(this.geos.torus, this.mats.gold);
+      ring.scale.setScalar(1.15);
+      ring.rotation.x = Math.PI / 2;
+      group.add(ring);
+    }
+    sec.group.add(group);
+    const e = {
+      kind: 'powerup',
+      power: type,
+      s: sec.startS + d,
+      lane,
+      y: 1.25,
+      mesh: group,
+      collected: false,
+      spin: rand(0, 6),
+    };
+    list.push(e);
+    return e;
+  }
+
+  _populate(sec) {
+    const list = [];
+    // Obstacles stop well before the corner zone; the stretch right after a
+    // corner is a long, calm run-up of >1.2 seconds at every speed.
+    const limit = sec.length - 18;
+    let cursor = sec.index === 0 ? 26 : Math.max(24, speedAtDistance(sec.startS) * 1.25);
+    let lastHazard = -1e9;
+    let lastPower = -1e9;
+
+    while (cursor < limit) {
+      const gap = Math.max(17, speedAtDistance(sec.startS + cursor) * 1.05);
+      if (cursor < lastHazard + gap) {
+        cursor = lastHazard + gap;
+        continue;
+      }
+      const r = Math.random();
+
+      if (r < 0.26) {
+        // single-lane coin streak
+        const lane = pick(ALL_LANES);
+        const n = randInt(5, 8);
+        for (let i = 0; i < n; i++) this._coin(sec, cursor + i * 2.25, lane, 1.05, list);
+        cursor += n * 2.25 + rand(1.5, 4);
+      } else if (r < 0.4) {
+        // full-width coin wave
+        const n = randInt(3, 5);
+        for (let i = 0; i < n; i++) {
+          for (const lane of ALL_LANES) {
+            this._coin(sec, cursor + i * 2.3, lane, 1.05, list);
+          }
+        }
+        cursor += n * 2.3 + rand(2, 5);
+      } else if (r < 0.48) {
+        // low log — jump it (arc of coins shows the line)
+        const lane = pick(ALL_LANES);
+        this._obstacle(sec, cursor, 'low', [lane], list);
+        if (Math.random() < 0.7) {
+          for (let k = -2; k <= 2; k++) {
+            this._coin(sec, cursor + k * 1.7, lane, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
+          }
+        }
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.56) {
+        // hanging beam — slide under
+        const lane = pick(ALL_LANES);
+        this._obstacle(sec, cursor, 'high', [lane], list);
+        for (let k = -1; k <= 1; k++) this._coin(sec, cursor + k * 1.9, lane, 0.75, list);
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.65) {
+        // broken guardian — change lane
+        const lane = pick(ALL_LANES);
+        this._obstacle(sec, cursor, 'block', [lane], list);
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.69) {
+        // two guardians, one lane left
+        const free = pick(ALL_LANES);
+        const lanes = ALL_LANES.filter((l) => l !== free);
+        this._obstacle(sec, cursor, 'block', lanes, list);
+        for (let k = 0; k < 3; k++) this._coin(sec, cursor - 1 + k * 2.2, free, 1.05, list);
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.75) {
+        // full-width low log — jump
+        this._obstacle(sec, cursor, 'low', ALL_LANES, list);
+        for (let k = -2; k <= 2; k++) {
+          this._coin(sec, cursor + k * 1.7, 0, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
+        }
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.81) {
+        // full-width beam — slide
+        this._obstacle(sec, cursor, 'high', ALL_LANES, list);
+        for (let k = -1; k <= 1; k++) {
+          for (const lane of ALL_LANES) {
+            this._coin(sec, cursor + k * 1.9, lane, 0.75, list);
+          }
+        }
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.88 && sec.startS + cursor - lastPower > 200) {
+        const lane = pick(ALL_LANES);
+        this._powerup(sec, cursor, lane, Math.random() < 0.5 ? 'magnet' : 'shield', list);
+        lastPower = sec.startS + cursor;
+        cursor += 3;
+      } else {
+        cursor += rand(4, 8);
+      }
+    }
+
+    list.sort((a, b) => a.s - b.s);
+    this.entities.push(...list);
+  }
+
+  /** Flicker flames in all live sections. */
+  update(time) {
+    for (const sec of this.sections) {
+      for (const f of sec.flames) {
+        const n = Math.sin(time * 12 + f.phase) * 0.08 + Math.sin(time * 23 + f.phase * 2) * 0.05;
+        f.sprite.material.opacity = 0.78 + n;
+        f.sprite.scale.setScalar(f.base * (1 + n * 0.06));
+      }
+    }
+  }
+}

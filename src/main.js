@@ -11,6 +11,7 @@ import { AudioEngine } from './audio.js';
 import { makeSkyTexture } from './textures.js';
 import {
   LANE_WIDTH,
+  ROAD_WIDTH,
   START_SPEED,
   GRAVITY,
   JUMP_VELOCITY,
@@ -331,8 +332,10 @@ const newBestEl = $('newBest');
 
 const REASONS = {
   low: '被横木绊倒了',
+  spikes: '踩中了地刺陷阱',
   high: '撞上了垂下的石梁',
   block: '撞上了断柱石像',
+  swing: '被摆锤砸中了',
   unknown: '旅程在此中断',
 };
 
@@ -484,9 +487,31 @@ function endRunToOver() {
 
 // -------------------------------------------------------------------- gameplay
 
-/** During this last stretch before a bend the runner auto-centers to lane 0. */
-function cornerCenterLead(speed) {
-  return Math.max(6, speed * 0.45);
+/** Inside a corner pad lane changes are disabled and lanes follow smooth arcs. */
+function inCornerZone(s) {
+  const sec = world.sections[G.secIndex];
+  if (!sec) return false;
+  const H = ROAD_WIDTH / 2;
+  return (
+    (sec.turn !== 0 && s > sec.endS - H) ||
+    (sec.prevTurn !== 0 && s < sec.startS + H)
+  );
+}
+
+const headingA = new THREE.Vector3();
+const headingB = new THREE.Vector3();
+const pathPos = new THREE.Vector3();
+
+/** Heading of the lane curve at progress s (includes the bend arcs). */
+function pathHeadingAt(s, lane) {
+  world.lanePointAt(s, lane, headingA);
+  world.lanePointAt(s + 0.25, lane, headingB);
+  const dx = headingB.x - headingA.x;
+  const dz = headingB.z - headingA.z;
+  if (dx * dx + dz * dz < 1e-8) {
+    return world.sections[G.secIndex]?.heading || 0;
+  }
+  return Math.atan2(dx, -dz);
 }
 
 function doSwipe(dir) {
@@ -494,9 +519,9 @@ function doSwipe(dir) {
   const sec = world.sections[G.secIndex];
 
   if (dir === 'left' || dir === 'right') {
-    // Corners steer themselves. While the runner auto-centers for a bend,
-    // a horizontal swipe is ignored so it cannot fight the auto-steer.
-    if (sec.turn !== 0 && sec.endS - G.s < cornerCenterLead(G.speed)) return;
+    // Inside the corner pad a lane keeps following its own arc; lane changes
+    // resume once the bend is behind us.
+    if (inCornerZone(G.s)) return;
     const next = clamp(G.targetLane + (dir === 'right' ? 1 : -1), -1, 1);
     if (next !== G.targetLane) {
       G.targetLane = next;
@@ -587,11 +612,17 @@ function handleEntities() {
     }
 
     // obstacle
-    if (!lanesHit(e.lanes)) continue;
     let hit = false;
-    if (e.type === 'low') hit = G.y < 1.08;
-    else if (e.type === 'high') hit = G.slideT <= 0;
-    else hit = true;
+    if (e.type === 'swing') {
+      // its lane is the horizontal position of the ball at this instant
+      const ang = e.swing.amp * Math.sin(e.swing.freq * time + e.swing.phase);
+      const swingLane = (Math.sin(ang) * e.swing.L) / LANE_WIDTH;
+      hit = Math.abs(swingLane - G.targetLane) < 0.66;
+    } else if (lanesHit(e.lanes)) {
+      if (e.type === 'low' || e.type === 'spikes') hit = G.y < 1.08;
+      else if (e.type === 'high') hit = G.slideT <= 0;
+      else hit = true;
+    }
 
     if (!hit) continue;
 
@@ -638,16 +669,9 @@ function updatePlaying(dt) {
     const sec = world.sections[G.secIndex];
     if (!sec || G.s < sec.endS) break;
     G.secIndex++;
-    G.targetLane = 0;
-    G.laneValue = 0;
   }
   const sec = world.sections[G.secIndex];
   if (!sec) return;
-
-  // auto-centre into the bend (after this point horizontal swipes are ignored)
-  if (sec.turn !== 0 && sec.endS - G.s < cornerCenterLead(G.speed)) {
-    G.targetLane = 0;
-  }
 
   // lane movement
   G.laneValue = damp(G.laneValue, G.targetLane, 18, dt);
@@ -689,15 +713,16 @@ function updatePlaying(dt) {
     G.nextEntity = 0;
   }
 
-  const cur = world.sections[G.secIndex];
-  const along = G.s - cur.startS;
-  const tx = cur.start.x + cur.forward.x * along + cur.right.x * G.laneValue * LANE_WIDTH;
-  const tz = cur.start.z + cur.forward.z * along + cur.right.z * G.laneValue * LANE_WIDTH;
-  renderPos.x = damp(renderPos.x, tx, 30, dt);
-  renderPos.z = damp(renderPos.z, tz, 30, dt);
+  // lane-aware path: around corners each lane follows its own arc, so a runner
+  // keeps the left/centre/right position they had before the bend
+  world.lanePointAt(G.s, G.laneValue, pathPos);
+  renderPos.x = damp(renderPos.x, pathPos.x, 30, dt);
+  renderPos.z = damp(renderPos.z, pathPos.z, 30, dt);
 
   runner.root.position.set(renderPos.x, G.y, renderPos.z);
-  runnerHeading += angleDelta(runnerHeading, cur.heading) * (1 - Math.exp(-dt * 14));
+  runnerHeading +=
+    angleDelta(runnerHeading, pathHeadingAt(G.s, G.laneValue)) *
+    (1 - Math.exp(-dt * 14));
   runner.root.rotation.y = -runnerHeading;
   runner.update(dt, {
     speed: G.speed,
@@ -770,14 +795,16 @@ function updateCamera(dt) {
   const sec = world.sections[G.secIndex];
   if (!sec) return;
 
-  camHeading += angleDelta(camHeading, sec.heading) * (1 - Math.exp(-dt * 8.5));
+  camHeading +=
+    angleDelta(camHeading, pathHeadingAt(G.s, G.laneValue)) *
+    (1 - Math.exp(-dt * 8.5));
   const fx = Math.sin(camHeading);
   const fz = -Math.cos(camHeading);
 
   desiredCam.set(renderPos.x - fx * 8.8, 4.15 + G.y * 0.36, renderPos.z - fz * 8.8);
   camera.position.lerp(desiredCam, 1 - Math.exp(-dt * 10));
 
-  world.pointAt(G.s + 7, v1);
+  world.lanePointAt(G.s + 7, G.laneValue, v1);
   v1.y += 1.35;
   camLook.lerp(v1, 1 - Math.exp(-dt * 10));
   camera.lookAt(camLook);
@@ -1018,6 +1045,9 @@ window.__templeDash = {
   },
   get best() {
     return best;
+  },
+  get time() {
+    return time;
   },
   get qualityLevel() {
     return qualityLevel;

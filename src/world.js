@@ -95,6 +95,29 @@ export class World {
         flatShading: true,
         side: THREE.DoubleSide,
       }),
+      pit: new THREE.MeshStandardMaterial({ color: '#14110d', roughness: 0.96 }),
+      spike: new THREE.MeshStandardMaterial({
+        color: '#b7c0c3',
+        roughness: 0.36,
+        metalness: 0.68,
+        emissive: '#1a1d20',
+        emissiveIntensity: 0.6,
+        flatShading: true,
+      }),
+      swingMetal: new THREE.MeshStandardMaterial({
+        color: '#c9964f',
+        roughness: 0.33,
+        metalness: 0.62,
+        emissive: '#38230c',
+        emissiveIntensity: 0.55,
+        flatShading: true,
+      }),
+      chain: new THREE.MeshStandardMaterial({
+        color: '#5d5348',
+        roughness: 0.58,
+        metalness: 0.45,
+        flatShading: true,
+      }),
       banner: new THREE.MeshStandardMaterial({
         color: '#8f3026',
         roughness: 0.92,
@@ -244,6 +267,10 @@ export class World {
 
     const forward = new THREE.Vector3(Math.sin(tail.heading), 0, -Math.cos(tail.heading));
     const right = new THREE.Vector3(Math.cos(tail.heading), 0, Math.sin(tail.heading));
+    // the incoming frame of the corner at this section's start (for lane arcs)
+    const prevHeading = normalizeAngle(tail.heading - prevTurn * (Math.PI / 2));
+    const entryForward = new THREE.Vector3(Math.sin(prevHeading), 0, -Math.cos(prevHeading));
+    const entryRight = new THREE.Vector3(Math.cos(prevHeading), 0, Math.sin(prevHeading));
 
     const group = new THREE.Group();
     group.position.copy(tail.start);
@@ -259,6 +286,8 @@ export class World {
       heading: tail.heading,
       forward,
       right,
+      entryForward,
+      entryRight,
       turn,
       prevTurn,
       turnDone: false,
@@ -297,6 +326,42 @@ export class World {
     const sec = this.sectionAt(s);
     const d = clamp(s - sec.startS, 0, sec.length);
     return out.copy(sec.start).addScaledVector(sec.forward, d);
+  }
+
+  /**
+   * Position of a runner at lane offset `lane` (in lane units) and progress s.
+   *
+   * Outside corners this is the usual straight lane. Around a bend every lane
+   * follows its own 90° arc around the inner corner (radius H - turn*lane*W),
+   * so a runner in the left lane stays in the left lane through a right turn
+   * without any snap to the middle. The arc spans the 2H of s centred on the
+   * boundary, which matches the curved corner pad geometry.
+   */
+  lanePointAt(s, lane, out) {
+    const sec = this.sectionAt(s);
+    const H = ROAD_WIDTH / 2;
+    const exit = sec.turn !== 0 && s > sec.endS - H;
+    const enter = !exit && sec.prevTurn !== 0 && s < sec.startS + H;
+    if (exit || enter) {
+      const forward = exit ? sec.forward : sec.entryForward;
+      const right = exit ? sec.right : sec.entryRight;
+      const turn = exit ? sec.turn : sec.prevTurn;
+      const sB = exit ? sec.endS : sec.startS;
+      const t = clamp((s - (sB - H)) / (2 * H), 0, 1);
+      const a0 = turn > 0 ? Math.PI : 0;
+      const a = a0 + (Math.PI / 2 - a0) * t;
+      const r = H - turn * lane * LANE_WIDTH;
+      const u = turn * H + Math.cos(a) * r;
+      const f = -H + Math.sin(a) * r;
+      if (exit) out.copy(sec.start).addScaledVector(forward, sec.length);
+      else out.copy(sec.start);
+      return out.addScaledVector(right, u).addScaledVector(forward, f);
+    }
+    const d = clamp(s - sec.startS, 0, sec.length);
+    return out
+      .copy(sec.start)
+      .addScaledVector(sec.forward, d)
+      .addScaledVector(sec.right, lane * LANE_WIDTH);
   }
 
   /** Remove old sections and their meshes. Returns how many were shifted off the front. */
@@ -709,6 +774,8 @@ export class World {
 
   _obstacle(sec, d, type, lanes, list) {
     const group = new THREE.Group();
+    let swingPivot = null;
+    let swingInfo = null;
     const span = lanes.length * LANE_WIDTH - 0.35;
     // Blocks are built per lane below, so their group is always centred.
     const centerX =
@@ -768,6 +835,97 @@ export class World {
         leaf.position.y -= h / 2;
         group.add(leaf);
       }
+    } else if (type === 'spikes') {
+      // iron spike strip: a dark pit plate with rows of blades — jump it.
+      this._box(group, this.mats.pit, span - 0.2, 0.045, 2.25, 0, 0.03, 0);
+      for (const zEdge of [-1.16, 1.16]) {
+        this._box(group, this.mats.stoneDark, span, 0.2, 0.24, 0, 0.1, zEdge);
+      }
+      for (const xEdge of [-(span / 2 - 0.1), span / 2 - 0.1]) {
+        this._box(group, this.mats.stoneDark, 0.22, 0.2, 2.25, xEdge, 0.1, 0);
+      }
+      const cols = Math.max(2, Math.round(span / 0.46));
+      const rows = 3;
+      const spikes = new THREE.InstancedMesh(this.geos.cone, this.mats.spike, cols * rows);
+      const dummy = new THREE.Object3D();
+      let k = 0;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const h = 0.56 + ((r + c) % 2) * 0.22;
+          dummy.position.set(
+            -span / 2 + 0.42 + (c / (cols - 1)) * (span - 0.84),
+            0.05 + h / 2,
+            -0.78 + r * 0.78,
+          );
+          dummy.scale.set(0.165, h, 0.165);
+          dummy.rotation.set(0, rand(0, Math.PI), 0);
+          dummy.updateMatrix();
+          spikes.setMatrixAt(k++, dummy.matrix);
+        }
+      }
+      spikes.instanceMatrix.needsUpdate = true;
+      spikes.castShadow = true;
+      spikes.computeBoundingSphere();
+      group.add(spikes);
+    } else if (type === 'swing') {
+      // swinging spiked mace: a timing hazard hung from a stone-and-timber frame
+      const pivotY = 4.3;
+      const L = 3.15;
+      const amp = 0.9;
+      const freq = 1.15 + Math.random() * 0.25;
+      const phase = Math.random() * Math.PI * 2;
+
+      for (const side of [-1, 1]) {
+        const px = side * (ROAD_WIDTH / 2 + 0.88);
+        this._box(group, this.mats.stoneDark, 1.0, 0.34, 1.0, px, 0.17, 0);
+        const post = new THREE.Mesh(this.geos.cyl, this.mats.stone);
+        post.scale.set(0.31, 4.15, 0.31);
+        post.position.set(px, 2.2, 0);
+        post.castShadow = true;
+        group.add(post);
+        this._box(group, this.mats.stoneDark, 1.02, 0.28, 1.02, px, 4.32, 0);
+      }
+      this._box(group, this.mats.woodDark, ROAD_WIDTH + 2.9, 0.38, 0.55, 0, 4.58, 0);
+      this._box(group, this.mats.inlay, ROAD_WIDTH + 2.4, 0.05, 0.6, 0, 4.4, 0);
+
+      const pivot = new THREE.Group();
+      pivot.position.set(0, pivotY, 0);
+      group.add(pivot);
+      const chain = new THREE.Mesh(this.geos.cyl, this.mats.chain);
+      chain.scale.set(0.06, L - 0.45, 0.06);
+      chain.position.y = -(L - 0.45) / 2;
+      pivot.add(chain);
+      for (let i = 1; i < 6; i++) {
+        const link = new THREE.Mesh(this.geos.sphere, this.mats.chain);
+        link.scale.setScalar(0.105);
+        link.position.y = (-(L - 0.45) * i) / 6;
+        pivot.add(link);
+      }
+      const ball = new THREE.Mesh(this.geos.sphere, this.mats.swingMetal);
+      ball.scale.setScalar(0.58);
+      ball.position.y = -L;
+      ball.castShadow = true;
+      pivot.add(ball);
+
+      const up = new THREE.Vector3(0, 1, 0);
+      const dir = new THREE.Vector3();
+      const ballCenter = new THREE.Vector3(0, -L, 0);
+      const spikeDirs = [
+        [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+        [1, 1, 1], [-1, 1, 1], [1, 1, -1], [-1, 1, -1],
+        [1, -1, 1], [-1, -1, 1], [1, -1, -1], [-1, -1, -1],
+      ];
+      for (const [dx, dy, dz] of spikeDirs) {
+        dir.set(dx, dy, dz).normalize();
+        const spike = new THREE.Mesh(this.geos.cone, this.mats.spike);
+        spike.scale.set(0.15, 0.56, 0.15);
+        spike.position.copy(ballCenter).addScaledVector(dir, 0.62);
+        spike.quaternion.setFromUnitVectors(up, dir);
+        spike.castShadow = true;
+        pivot.add(spike);
+      }
+      swingPivot = pivot;
+      swingInfo = { L, amp, freq, phase };
     } else {
       // 'block' — one broken guardian stump for EVERY blocked lane.
       // (Previously multi-lane blocks were drawn as a single stump between
@@ -813,6 +971,11 @@ export class World {
       mesh: group,
       collected: false,
     };
+    if (swingPivot) {
+      e.pivot = swingPivot;
+      e.swing = swingInfo;
+      swingPivot.rotation.z = swingInfo.amp * Math.sin(swingInfo.phase);
+    }
     list.push(e);
     return e;
   }
@@ -866,20 +1029,20 @@ export class World {
     let lastPower = -1e9;
 
     while (cursor < limit) {
-      const gap = Math.max(17, speedAtDistance(sec.startS + cursor) * 1.05);
+      const gap = Math.max(15, speedAtDistance(sec.startS + cursor) * 0.95);
       if (cursor < lastHazard + gap) {
         cursor = lastHazard + gap;
         continue;
       }
       const r = Math.random();
 
-      if (r < 0.26) {
+      if (r < 0.24) {
         // single-lane coin streak
         const lane = pick(ALL_LANES);
         const n = randInt(5, 8);
         for (let i = 0; i < n; i++) this._coin(sec, cursor + i * 2.25, lane, 1.05, list);
         cursor += n * 2.25 + rand(1.5, 4);
-      } else if (r < 0.4) {
+      } else if (r < 0.36) {
         // full-width coin wave
         const n = randInt(3, 5);
         for (let i = 0; i < n; i++) {
@@ -888,7 +1051,7 @@ export class World {
           }
         }
         cursor += n * 2.3 + rand(2, 5);
-      } else if (r < 0.48) {
+      } else if (r < 0.43) {
         // low log — jump it (arc of coins shows the line)
         const lane = pick(ALL_LANES);
         this._obstacle(sec, cursor, 'low', [lane], list);
@@ -899,20 +1062,31 @@ export class World {
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.56) {
+      } else if (r < 0.47) {
+        // spike trap — jump over it (new in v4)
+        const lane = pick(ALL_LANES);
+        this._obstacle(sec, cursor, 'spikes', [lane], list);
+        if (Math.random() < 0.55) {
+          for (let k = -2; k <= 2; k++) {
+            this._coin(sec, cursor + k * 1.7, lane, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
+          }
+        }
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.54) {
         // hanging beam — slide under
         const lane = pick(ALL_LANES);
         this._obstacle(sec, cursor, 'high', [lane], list);
         for (let k = -1; k <= 1; k++) this._coin(sec, cursor + k * 1.9, lane, 0.75, list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.65) {
+      } else if (r < 0.62) {
         // broken guardian — change lane
         const lane = pick(ALL_LANES);
         this._obstacle(sec, cursor, 'block', [lane], list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.69) {
+      } else if (r < 0.65) {
         // two guardians, one lane left
         const free = pick(ALL_LANES);
         const lanes = ALL_LANES.filter((l) => l !== free);
@@ -920,15 +1094,16 @@ export class World {
         for (let k = 0; k < 3; k++) this._coin(sec, cursor - 1 + k * 2.2, free, 1.05, list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.75) {
-        // full-width low log — jump
-        this._obstacle(sec, cursor, 'low', ALL_LANES, list);
+      } else if (r < 0.70) {
+        // full-width floor trap: a low log or a spike strip — jump
+        const fullType = Math.random() < 0.45 ? 'spikes' : 'low';
+        this._obstacle(sec, cursor, fullType, ALL_LANES, list);
         for (let k = -2; k <= 2; k++) {
           this._coin(sec, cursor + k * 1.7, 0, 1.2 + 1.35 * (1 - (k / 2.7) ** 2), list);
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.81) {
+      } else if (r < 0.75) {
         // full-width beam — slide
         this._obstacle(sec, cursor, 'high', ALL_LANES, list);
         for (let k = -1; k <= 1; k++) {
@@ -938,7 +1113,12 @@ export class World {
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.88 && sec.startS + cursor - lastPower > 200) {
+      } else if (r < 0.83) {
+        // swinging spiked mace — time your lane (new in v4)
+        this._obstacle(sec, cursor, 'swing', ALL_LANES, list);
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.89 && sec.startS + cursor - lastPower > 200) {
         const lane = pick(ALL_LANES);
         this._powerup(sec, cursor, lane, Math.random() < 0.5 ? 'magnet' : 'shield', list);
         lastPower = sec.startS + cursor;
@@ -959,6 +1139,12 @@ export class World {
         const n = Math.sin(time * 12 + f.phase) * 0.08 + Math.sin(time * 23 + f.phase * 2) * 0.05;
         f.sprite.material.opacity = 0.78 + n;
         f.sprite.scale.setScalar(f.base * (1 + n * 0.06));
+      }
+    }
+    // swing the spiked maces (deterministic from the same clock the collision uses)
+    for (const e of this.entities) {
+      if (e.swing && !e.collected) {
+        e.pivot.rotation.z = e.swing.amp * Math.sin(e.swing.freq * time + e.swing.phase);
       }
     }
   }

@@ -29,8 +29,24 @@ const AUTOPILOT = () => {
       if (e.collected || e.kind !== 'obstacle') continue;
       const dist = e.s - G.s;
       if (dist < 0) continue;
+      if (e.type === 'swing') {
+        const tCross = dist / Math.max(G.speed, 1);
+        const ang = e.swing.amp * Math.sin(e.swing.freq * (t.time + tCross) + e.swing.phase);
+        const swingLane = (Math.sin(ang) * e.swing.L) / 2.1;
+        if (Math.abs(swingLane - G.targetLane) < 0.66) {
+          let far = null;
+          for (const l of [-1, 0, 1]) {
+            if (far === null || Math.abs(l - swingLane) > Math.abs(far - swingLane)) far = l;
+          }
+          if (far !== null && far !== G.targetLane) {
+            window.__autoStats.laneChanges++;
+            press(far < G.targetLane ? 'ArrowLeft' : 'ArrowRight');
+          }
+        }
+        break;
+      }
       if (!e.lanes.some((l) => Math.abs(l - G.targetLane) < 0.56)) continue;
-      if (e.type === 'low') {
+      if (e.type === 'low' || e.type === 'spikes') {
         if (dist < G.speed * 0.26 + 0.2 && G.grounded) { window.__autoStats.jumps++; press('ArrowUp'); }
       } else if (e.type === 'high') {
         if (dist < G.speed * 0.36 && G.slideT <= 0) { window.__autoStats.slides++; press('ArrowDown'); }
@@ -93,7 +109,7 @@ await page.evaluate(() => {
   let i = -1;
   for (let k = 0; k < w.entities.length; k++) {
     const en = w.entities[k];
-    if (en.kind === 'obstacle' && !en.collected && en.s > G.s + 1) { i = k; break; }
+    if (en.kind === 'obstacle' && en.type !== 'swing' && !en.collected && en.s > G.s + 1) { i = k; break; }
   }
   const e = w.entities[i];
   const si = w.sections.findIndex((sec) => e.s >= sec.startS && e.s < sec.endS);

@@ -3,18 +3,18 @@
 export const LANE_WIDTH = 2.1;
 export const ROAD_WIDTH = 6.9;
 
-export const START_SPEED = 15;
-export const MAX_SPEED = 24;
+export const START_SPEED = 16;
+export const MAX_SPEED = 26;
 
 export const GRAVITY = 70;
 export const JUMP_VELOCITY = 21;
-export const SLIDE_TIME = 0.72;
+export const SLIDE_TIME = 0.68;
 
 export const MAGNET_TIME = 8;
 export const SHIELD_TIME = 10;
 
 export function speedAtDistance(s) {
-  return Math.min(MAX_SPEED, START_SPEED + Math.max(0, s) * 0.009);
+  return Math.min(MAX_SPEED, START_SPEED + Math.max(0, s) * 0.011);
 }
 
 export function clamp(v, lo, hi) {

@@ -13,27 +13,14 @@ export const SLIDE_TIME = 0.68;
 export const MAGNET_TIME = 8;
 export const SHIELD_TIME = 10;
 
-// LAN co-op ("并肩跑") tuning. The server owns the round clock; every client
-// derives the same shared distance, coins and knockdown penalty from it.
-export const COOP_DOWN_TIME = 2;
-export const COOP_RESPAWN_INVULN = 1.5;
-export const COOP_DOWN_PENALTY = 25;
+// LAN coin-arena tuning. Every client owns its own endless run; a hit costs
+// one life and freezes that player briefly before they rejoin at their own s.
+export const ARENA_LIVES = 2;
+export const ARENA_DOWN_TIME = 1.5;
+export const ARENA_RESPAWN_INVULN = 1.5;
 
 export function speedAtDistance(s) {
   return Math.min(MAX_SPEED, START_SPEED + Math.max(0, s) * 0.011);
-}
-
-/**
- * Closed-form integral of ds/dt = speedAtDistance(s).
- * Used by co-op rounds so every PC is at the same metre at the same instant.
- */
-export function distanceAtElapsed(seconds) {
-  const t = Math.max(0, seconds);
-  const accel = 0.011;
-  const tToMax = Math.log(MAX_SPEED / START_SPEED) / accel;
-  const sAtMax = (MAX_SPEED - START_SPEED) / accel;
-  if (t < tToMax) return (START_SPEED / accel) * (Math.exp(accel * t) - 1);
-  return sAtMax + MAX_SPEED * (t - tToMax);
 }
 
 export function clamp(v, lo, hi) {

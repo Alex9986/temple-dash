@@ -18,11 +18,10 @@ import {
   SLIDE_TIME,
   MAGNET_TIME,
   SHIELD_TIME,
-  COOP_DOWN_TIME,
-  COOP_RESPAWN_INVULN,
-  COOP_DOWN_PENALTY,
+  ARENA_LIVES,
+  ARENA_DOWN_TIME,
+  ARENA_RESPAWN_INVULN,
   speedAtDistance,
-  distanceAtElapsed,
   MAX_SPEED,
   clamp,
   damp,
@@ -298,12 +297,13 @@ const G = {
   isNewBest: false,
   alive: true,
   downT: 0,
-  coopHits: 0,
+  lives: ARENA_LIVES,
+  eliminated: false,
 };
 
 let mode = 'title';
 let time = 0;
-let coopElapsed = 0;
+let arenaElapsed = 0;
 let camHeading = 0;
 let runnerHeading = 0;
 let shakeT = 0;
@@ -322,7 +322,7 @@ const sunOffset = new THREE.Vector3();
 const remotePos = new THREE.Vector3();
 const remoteAnchor = new THREE.Vector3();
 
-/** LAN co-op session. `roundSeed` is non-null from countdown through results. */
+/** LAN coin-arena session. `roundSeed` is non-null from countdown through results. */
 const online = {
   client: null,
   selfId: null,
@@ -341,9 +341,12 @@ const hud = $('hud');
 const titleScreen = $('titleScreen');
 const pauseScreen = $('pauseScreen');
 const overScreen = $('overScreen');
+const scoreLabelEl = $('scoreLabel');
 const scoreEl = $('score');
 const distanceEl = $('distance');
 const coinCountEl = $('coinCount');
+const livesPill = $('livesPill');
+const livesHeartsEl = $('livesHearts');
 const bestTopEl = $('bestTop');
 const titleBestEl = $('titleBest');
 const magnetChip = $('magnetChip');
@@ -356,12 +359,14 @@ const muteBtn = $('muteBtn');
 const pauseBtn = $('pauseBtn');
 const newBestEl = $('newBest');
 const remoteLabels = $('remoteLabels');
-const coopPanel = $('coopPanel');
-const coopTimerEl = $('coopTimer');
-const coopTeamScoreEl = $('coopTeamScore');
-const coopRankEl = $('coopRank');
-const coopCountdown = $('coopCountdown');
-const coopCountdownNum = $('coopCountdownNum');
+const arenaPanel = $('arenaPanel');
+const arenaTimerEl = $('arenaTimer');
+const arenaMyCoinsEl = $('arenaMyCoins');
+const arenaRankEl = $('arenaRank');
+const arenaOutEl = $('arenaOut');
+const arenaSideLeaveBtn = $('arenaSideLeaveBtn');
+const arenaCountdown = $('arenaCountdown');
+const arenaCountdownNum = $('arenaCountdownNum');
 const lobbyScreen = $('lobbyScreen');
 const lobbyEntry = $('lobbyEntry');
 const lobbyRoom = $('lobbyRoom');
@@ -374,7 +379,7 @@ const playerNameInput = $('playerName');
 const roomCodeInput = $('roomCodeInput');
 const createRoomBtn = $('createRoomBtn');
 const joinRoomBtn = $('joinRoomBtn');
-const startCoopBtn = $('startCoopBtn');
+const startArenaBtn = $('startArenaBtn');
 const lobbyWaitHost = $('lobbyWaitHost');
 const lobbyPlayersEl = $('lobbyPlayers');
 const lobbyRoomCodeEl = $('lobbyRoomCode');
@@ -382,13 +387,13 @@ const lobbyPlayerCountEl = $('lobbyPlayerCount');
 const lobbyRoundText = $('lobbyRoundText');
 const inviteLinkInput = $('inviteLink');
 const copyInviteBtn = $('copyInviteBtn');
-const coopResultScreen = $('coopResultScreen');
-const coopResultNotice = $('coopResultNotice');
-const coopResultList = $('coopResultList');
-const coopResultTeam = $('coopResultTeam');
-const coopWinner = $('coopWinner');
-const coopRematchBtn = $('coopRematchBtn');
-const coopWaitHost = $('coopWaitHost');
+const arenaResultScreen = $('arenaResultScreen');
+const arenaResultNotice = $('arenaResultNotice');
+const arenaResultList = $('arenaResultList');
+const arenaTopCoinsEl = $('arenaTopCoins');
+const arenaWinner = $('arenaWinner');
+const arenaRematchBtn = $('arenaRematchBtn');
+const arenaWaitHost = $('arenaWaitHost');
 
 const REASONS = {
   low: '被横木绊倒了',
@@ -403,6 +408,11 @@ function fmt(n) {
   return Math.floor(n).toLocaleString('en-US');
 }
 
+function heartsFor(lives, maxLives = ARENA_LIVES) {
+  const filled = Math.max(0, Math.min(maxLives, Math.floor(lives)));
+  return '♥'.repeat(filled) + '♡'.repeat(maxLives - filled);
+}
+
 /** Wider field of view in portrait so the whole track stays readable. */
 function baseFov() {
   const a = camera.aspect;
@@ -411,8 +421,7 @@ function baseFov() {
 }
 
 function readScore() {
-  const base = Math.floor(G.s) + G.coins * 10;
-  return online.roundSeed === null ? base : Math.max(0, base - G.coopHits * COOP_DOWN_PENALTY);
+  return Math.floor(G.s) + G.coins * 10;
 }
 
 function saveBest(value) {
@@ -448,11 +457,14 @@ function showTitle() {
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
   lobbyScreen.classList.add('hidden');
-  coopResultScreen.classList.add('hidden');
-  coopCountdown.classList.add('hidden');
+  arenaResultScreen.classList.add('hidden');
+  arenaCountdown.classList.add('hidden');
   hud.classList.add('hidden');
+  arenaPanel.classList.add('hidden');
   pauseBtn.classList.remove('hidden');
-  document.body.classList.remove('coop-mode');
+  livesPill.classList.add('hidden');
+  arenaOutEl.classList.add('hidden');
+  document.body.classList.remove('arena-mode');
   clearRemoteRunners();
   runner.setColors(null);
   runner.setGhost(false);
@@ -492,7 +504,8 @@ function resetRunState(seed = null, startLane = 0) {
   G.isNewBest = false;
   G.alive = true;
   G.downT = 0;
-  G.coopHits = 0;
+  G.lives = ARENA_LIVES;
+  G.eliminated = false;
 
   world.ensureAhead(0, 200);
   world.lanePointAt(0, startLane, pathPos);
@@ -536,6 +549,9 @@ function startRun() {
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
   hud.classList.remove('hidden');
+  arenaPanel.classList.add('hidden');
+  livesPill.classList.add('hidden');
+  arenaOutEl.classList.add('hidden');
   clearTimeout(hintTimer);
   hintEl.classList.remove('hidden', 'fade');
   hintTimer = setTimeout(() => hintEl.classList.add('fade'), 7000);
@@ -566,7 +582,7 @@ function endRunToOver() {
   }
 }
 
-// ===================================================================== LAN co-op
+// ================================================================= LAN coin arena
 
 function setNotice(el, message) {
   el.textContent = message || '';
@@ -578,12 +594,8 @@ function showTitleNotice(message = '') {
 }
 
 function fmtClock(totalSeconds) {
-  const s = Math.max(0, Math.ceil(totalSeconds));
+  const s = Math.max(0, Math.floor(totalSeconds));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
-
-function roundDurationLabel(ms) {
-  return ms % 60_000 === 0 ? `${Math.round(ms / 60_000)} 分钟` : `${Math.round(ms / 1000)} 秒`;
 }
 
 function savedPlayerName() {
@@ -626,20 +638,20 @@ function refreshLobbyControls() {
   if (room && mode === 'lobby') {
     const isHost = room.hostId === online.selfId;
     const readyCount = room.players.filter((p) => p.connected).length;
-    startCoopBtn.classList.toggle('hidden', !isHost);
+    startArenaBtn.classList.toggle('hidden', !isHost);
     lobbyWaitHost.classList.toggle('hidden', isHost);
-    startCoopBtn.disabled = busy || !connected || readyCount < 2;
-    startCoopBtn.title = readyCount < 2 ? '至少需要 2 位同事才能开始' : '';
+    startArenaBtn.disabled = busy || !connected || readyCount < 2;
+    startArenaBtn.title = readyCount < 2 ? '至少需要 2 位同事才能开始' : '';
     copyInviteBtn.disabled = busy;
   }
 
   if (room && mode === 'results') {
     const isHost = room.hostId === online.selfId;
     const readyCount = room.players.filter((p) => p.connected).length;
-    coopRematchBtn.classList.toggle('hidden', !isHost);
-    coopWaitHost.classList.toggle('hidden', isHost);
-    coopRematchBtn.disabled = busy || !connected || readyCount < 2;
-    coopRematchBtn.title = readyCount < 2 ? '至少需要 2 位同事才能再来一局' : '';
+    arenaRematchBtn.classList.toggle('hidden', !isHost);
+    arenaWaitHost.classList.toggle('hidden', isHost);
+    arenaRematchBtn.disabled = busy || !connected || readyCount < 2;
+    arenaRematchBtn.title = readyCount < 2 ? '至少需要 2 位同事才能再来一局' : '';
   }
 }
 
@@ -685,11 +697,11 @@ function renderLobbyEntryForInvite(code) {
   roomCodeInput.value = inviteCode;
   createRoomBtn.hidden = !!inviteCode;
   if (inviteCode) {
-    lobbyEntryTitle.textContent = '加入同事的房间';
+    lobbyEntryTitle.textContent = '加入同事的金币竞技';
     lobbyEntrySub.textContent = `房间码 ${inviteCode} · 同一 WiFi · 电脑键盘`;
   } else {
-    lobbyEntryTitle.textContent = '一起跑，才热闹';
-    lobbyEntrySub.textContent = '同一 WiFi · 电脑键盘 · 2–8 人 · 每局 2 分钟';
+    lobbyEntryTitle.textContent = '各跑各的，看谁金币多';
+    lobbyEntrySub.textContent = `同一 WiFi · 电脑键盘 · 2–8 人 · 每人 ${ARENA_LIVES} 条命`;
   }
 }
 
@@ -703,19 +715,21 @@ async function openOnlineLobby(options = {}) {
   online.busy = true;
   online.lastCountdown = null;
   online.lastRoomCode = '';
-  coopElapsed = 0;
+  arenaElapsed = 0;
   clearRemoteRunners();
   runner.setColors(null);
   runner.setGhost(false);
-  document.body.classList.remove('coop-mode');
+  document.body.classList.remove('arena-mode');
   pauseBtn.classList.remove('hidden');
   titleScreen.classList.add('hidden');
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
-  coopResultScreen.classList.add('hidden');
-  coopCountdown.classList.add('hidden');
+  arenaResultScreen.classList.add('hidden');
+  arenaCountdown.classList.add('hidden');
   hud.classList.add('hidden');
-  coopPanel.classList.add('hidden');
+  arenaPanel.classList.add('hidden');
+  arenaOutEl.classList.add('hidden');
+  livesPill.classList.add('hidden');
   remoteLabels.classList.add('hidden');
   showTitleNotice('');
   lobbyScreen.classList.remove('hidden');
@@ -723,7 +737,7 @@ async function openOnlineLobby(options = {}) {
   lobbyRoom.classList.add('hidden');
   setNotice(lobbyEntryNotice, options.message || '');
   setNotice(lobbyRoomNotice, '');
-  setNotice(coopResultNotice, '');
+  setNotice(arenaResultNotice, '');
   playerNameInput.value = savedPlayerName() || `探险者${Math.floor(10 + Math.random() * 90)}`;
   renderLobbyEntryForInvite(inviteCode);
   setLobbyConnectionStatus('正在连接主机…');
@@ -776,7 +790,7 @@ function renderLobby(room) {
   lobbyEntry.classList.add('hidden');
   lobbyRoom.classList.remove('hidden');
   lobbyRoomCodeEl.textContent = room.code;
-  lobbyRoundText.textContent = `${roundDurationLabel(room.durationMs)} · 一起跑`;
+  lobbyRoundText.textContent = `无终点 · ${room.maxLives ?? ARENA_LIVES} 条命`;
   lobbyPlayerCountEl.textContent = String(room.players.length);
   inviteLinkInput.value = `${inviteBase()}/?room=${encodeURIComponent(room.code)}`;
 
@@ -851,13 +865,13 @@ async function submitLobbyForm(kind) {
   else client.join(code, name);
 }
 
-function requestStartCoop() {
+function requestStartArena() {
   const room = online.room;
   const client = online.client;
   if (!room || !client || !client.connected || online.busy || mode !== 'lobby') return;
   if (room.hostId !== online.selfId) return;
   if (room.players.filter((p) => p.connected).length < 2) {
-    setNotice(lobbyRoomNotice, '至少需要 2 位同事才能并肩出发，先把邀请链接发给他们吧。');
+    setNotice(lobbyRoomNotice, '至少需要 2 位同事才能开始金币竞技，先把邀请链接发给他们吧。');
     return;
   }
   setNotice(lobbyRoomNotice, '');
@@ -873,10 +887,10 @@ function requestRematch() {
   if (!room || !client || !client.connected || online.busy || mode !== 'results') return;
   if (room.hostId !== online.selfId) return;
   if (room.players.filter((p) => p.connected).length < 2) {
-    setNotice(coopResultNotice, '至少需要 2 位同事才能再来一局。');
+    setNotice(arenaResultNotice, '至少需要 2 位同事才能再来一局金币竞技。');
     return;
   }
-  setNotice(coopResultNotice, '');
+  setNotice(arenaResultNotice, '');
   audio.ensure();
   online.busy = true;
   refreshLobbyControls();
@@ -890,7 +904,7 @@ function handleServerError(error) {
     if (!lobbyRoom.classList.contains('hidden')) setNotice(lobbyRoomNotice, message);
     else setNotice(lobbyEntryNotice, message);
   } else if (mode === 'results') {
-    setNotice(coopResultNotice, message);
+    setNotice(arenaResultNotice, message);
   } else {
     showToast(message);
   }
@@ -920,10 +934,12 @@ function leaveOnline(options = {}) {
   runner.setColors(null);
   runner.setGhost(false);
   lobbyScreen.classList.add('hidden');
-  coopResultScreen.classList.add('hidden');
-  coopCountdown.classList.add('hidden');
+  arenaResultScreen.classList.add('hidden');
+  arenaCountdown.classList.add('hidden');
   remoteLabels.classList.add('hidden');
-  document.body.classList.remove('coop-mode');
+  document.body.classList.remove('arena-mode');
+  livesPill.classList.add('hidden');
+  arenaOutEl.classList.add('hidden');
   pauseBtn.classList.remove('hidden');
   home();
   showTitleNotice(options.message || '');
@@ -953,7 +969,7 @@ function pathHeadingAt(s, lane) {
   const dx = headingB.x - headingA.x;
   const dz = headingB.z - headingA.z;
   if (dx * dx + dz * dz < 1e-8) {
-    return world.sections[G.secIndex]?.heading || 0;
+    return world.sectionAt(s)?.heading || 0;
   }
   return Math.atan2(dx, -dz);
 }
@@ -1026,24 +1042,34 @@ function lanesHit(lanes) {
 function die(reason) {
   if (mode !== 'playing') return;
   if (online.roundSeed !== null) {
-    if (!G.alive) return;
-    // Co-op has no elimination: go translucent, skip collisions for two
-    // seconds, then rejoin at the group's shared distance with brief i-frames.
+    if (!G.alive || G.eliminated) return;
+    // Arena rules: two lives. A hit costs one life and freezes this runner
+    // in place briefly; the last life ends the run (the room keeps playing
+    // until everyone has run out of lives).
+    G.lives = Math.max(0, G.lives - 1);
+    G.eliminated = G.lives === 0;
     G.alive = false;
-    G.downT = COOP_DOWN_TIME;
-    G.coopHits++;
+    G.downT = G.eliminated ? 0 : ARENA_DOWN_TIME;
     G.deathReason = reason;
+    G.lastDistance = Math.floor(G.s);
+    G.lastCoins = G.coins;
     G.y = 0;
     G.vy = 0;
     G.grounded = true;
     G.slideT = 0;
     G.slideQueued = false;
-    runner.setGhost(true);
+    runner.setGhost(!G.eliminated);
     runner.setShield(false);
+    arenaOutEl.classList.toggle('hidden', !G.eliminated);
     audio.hit();
     shake(0.55);
-    showToast(`${REASONS[reason] || REASONS.unknown} · 2 秒后归队`);
-    sendCoopProgress();
+    showToast(
+      G.eliminated
+        ? `${REASONS[reason] || REASONS.unknown} · 两条命都用完了`
+        : `${REASONS[reason] || REASONS.unknown} · 还剩 1 条命`,
+    );
+    updateHud();
+    sendArenaProgress();
     return;
   }
   G.deathReason = reason;
@@ -1062,7 +1088,7 @@ function die(reason) {
 }
 
 function handleEntities() {
-  const hazardClock = online.roundSeed === null ? time : coopElapsed;
+  const hazardClock = online.roundSeed === null ? time : arenaElapsed;
   const ents = world.entities;
   while (G.nextEntity < ents.length && ents[G.nextEntity].s <= G.s) {
     const e = ents[G.nextEntity++];
@@ -1115,9 +1141,12 @@ function handleEntities() {
 }
 
 function updateHud() {
-  scoreEl.textContent = fmt(readScore());
+  scoreEl.textContent = online.roundSeed === null ? fmt(readScore()) : fmt(G.coins);
+  scoreLabelEl.textContent = online.roundSeed === null ? '分数 · SCORE' : '金币 · COINS';
   distanceEl.textContent = fmt(G.s);
   coinCountEl.textContent = G.coins;
+  livesHeartsEl.textContent = heartsFor(G.lives);
+  livesHeartsEl.setAttribute('aria-label', `剩余 ${G.lives} 条命`);
 
   magnetChip.classList.toggle('hidden', G.magnetT <= 0);
   if (G.magnetT > 0) magnetTimeEl.textContent = G.magnetT.toFixed(1) + 's';
@@ -1205,95 +1234,101 @@ function updatePlaying(dt) {
 }
 
 function sortedPlayers(room) {
-  return [...room.players].sort((a, b) => b.score - a.score || b.coins - a.coins || a.downs - b.downs);
+  return [...room.players].sort(
+    (a, b) =>
+      b.coins - a.coins ||
+      b.distance - a.distance ||
+      b.lives - a.lives ||
+      (a.name || '').localeCompare(b.name || '', 'zh-CN'),
+  );
 }
 
-function updateCoopHud(room) {
-  const now = online.client?.serverNow() ?? Date.now();
-  const remainingMs =
-    room.status === 'results'
-      ? 0
-      : room.startAt !== null && now < room.startAt
-        ? room.durationMs
-        : Math.max(0, (room.endsAt ?? now) - now);
-  coopTimerEl.textContent = fmtClock(remainingMs / 1000);
-  coopTeamScoreEl.textContent = fmt(room.teamScore);
+function updateArenaHud(room) {
+  arenaTimerEl.textContent = fmtClock(getArenaElapsedSeconds());
+  const me = room.players.find((p) => p.id === online.selfId);
+  arenaMyCoinsEl.textContent = fmt(me?.coins ?? 0);
+  if (mode === 'playing') arenaOutEl.classList.toggle('hidden', !(me?.eliminated || G.eliminated));
 
-  coopRankEl.replaceChildren();
+  arenaRankEl.replaceChildren();
   sortedPlayers(room).forEach((p, index) => {
     const li = document.createElement('li');
-    li.className = `coop-rank-row${p.id === online.selfId ? ' is-self' : ''}${
-      !p.connected ? ' is-offline' : !p.alive ? ' is-down' : ''
-    }`;
+    const stateClass = !p.connected
+      ? ' is-offline'
+      : p.eliminated
+        ? ' is-out'
+        : !p.alive
+          ? ' is-stunned'
+          : '';
+    li.className = `arena-rank-row${p.id === online.selfId ? ' is-self' : ''}${stateClass}`;
     const no = document.createElement('span');
-    no.className = 'coop-rank-no';
+    no.className = 'arena-rank-no';
     no.textContent = String(index + 1);
     const dot = document.createElement('span');
-    dot.className = 'coop-rank-dot';
+    dot.className = 'arena-rank-dot';
     dot.style.setProperty('--player-color', paletteFor(p.color).shirt);
     const name = document.createElement('span');
-    name.className = 'coop-rank-name';
+    name.className = 'arena-rank-name';
     name.textContent = `${p.name}${p.id === online.selfId ? ' · 你' : ''}`;
-    li.append(no, dot, name);
-    const statusText = !p.connected ? '离线' : !p.alive ? '归队中' : '';
-    if (statusText) {
-      const status = document.createElement('span');
-      status.className = 'coop-rank-status';
-      status.textContent = statusText;
-      li.append(status);
-    }
-    const score = document.createElement('span');
-    score.className = 'coop-rank-score';
-    score.textContent = fmt(p.score);
-    li.append(score);
-    coopRankEl.append(li);
+    const hearts = document.createElement('span');
+    hearts.className = 'arena-rank-hearts';
+    hearts.textContent = heartsFor(p.lives, room.maxLives);
+    hearts.title = `剩余 ${p.lives} 条命`;
+    const coins = document.createElement('span');
+    coins.className = 'arena-rank-coins';
+    coins.textContent = fmt(p.coins);
+    li.append(no, dot, name, hearts, coins);
+    li.title = `${p.name} · ${p.coins} 枚金币 · ${Math.floor(p.distance)} 米`;
+    arenaRankEl.append(li);
   });
 }
 
-function renderCoopResults(room) {
-  setNotice(coopResultNotice, '');
+function renderArenaResults(room) {
+  setNotice(arenaResultNotice, '');
   const players = sortedPlayers(room);
-  coopResultTeam.textContent = fmt(room.teamScore);
   const top = players[0];
-  coopWinner.textContent = top ? `本局最高分：${top.name} · ${fmt(top.score)} 分` : '';
+  arenaTopCoinsEl.textContent = fmt(top?.coins ?? 0);
+  arenaWinner.textContent = top ? `金币王：${top.name} · ${fmt(top.coins)} 枚` : '';
 
-  coopResultList.replaceChildren();
+  arenaResultList.replaceChildren();
   players.forEach((p, index) => {
     const li = document.createElement('li');
-    li.className = `coop-result-row${p.id === online.selfId ? ' is-self' : ''}`;
+    li.className = `arena-result-row${p.id === online.selfId ? ' is-self' : ''}`;
     const rank = document.createElement('span');
-    rank.className = 'coop-result-rank';
+    rank.className = 'arena-result-rank';
     rank.textContent = String(index + 1);
     const dot = document.createElement('span');
-    dot.className = 'coop-result-dot';
+    dot.className = 'arena-result-dot';
     dot.style.setProperty('--player-color', paletteFor(p.color).shirt);
     const name = document.createElement('span');
-    name.className = 'coop-result-name';
+    name.className = 'arena-result-name';
     name.textContent = `${p.name}${p.id === online.selfId ? '（你）' : ''}`;
     const meta = document.createElement('span');
-    meta.className = 'coop-result-meta';
-    meta.textContent = `金币 ${fmt(p.coins)} · 撞倒 ${fmt(p.downs)}${p.connected ? '' : ' · 离线'}`;
-    const score = document.createElement('span');
-    score.className = 'coop-result-score';
-    score.textContent = fmt(p.score);
-    li.append(rank, dot, name, meta, score);
-    coopResultList.append(li);
+    meta.className = 'arena-result-meta';
+    meta.textContent = `距离 ${fmt(p.distance)} m · 生命 ${p.lives}/${room.maxLives}${p.connected ? '' : ' · 离线'}`;
+    const coins = document.createElement('span');
+    coins.className = 'arena-result-score';
+    coins.textContent = fmt(p.coins);
+    li.append(rank, dot, name, meta, coins);
+    arenaResultList.append(li);
   });
   refreshLobbyControls();
 }
 
-function getCoopElapsedSeconds() {
+function getArenaElapsedSeconds() {
   const room = online.room;
   if (!room || room.startAt === null) return 0;
   const now = online.client?.serverNow() ?? Date.now();
-  return Math.max(0, Math.min(room.durationMs, now - room.startAt)) / 1000;
+  const end = room.status === 'results' && room.endedAt !== null ? room.endedAt : now;
+  return Math.max(0, end - room.startAt) / 1000;
 }
 
-function sendCoopProgress() {
+function sendArenaProgress() {
   if (!online.client || !online.room || online.room.status !== 'racing') return;
   online.client.sendProgress({
     coins: G.coins,
-    downs: G.coopHits,
+    distance: Number(G.s.toFixed(2)),
+    lives: G.lives,
+    eliminated: G.eliminated,
     lane: G.targetLane,
     y: Number(G.y.toFixed(3)),
     sliding: G.slideT > 0 && G.grounded && G.alive,
@@ -1301,12 +1336,12 @@ function sendCoopProgress() {
   });
 }
 
-function prepareCoopRound(room) {
+function prepareArenaRound(room) {
   online.roundSeed = room.seed;
   online.lastCountdown = null;
   online.lastProgressSent = 0;
   online.busy = false;
-  coopElapsed = 0;
+  arenaElapsed = 0;
   const me = room.players.find((p) => p.id === online.selfId);
   resetRunState(room.seed, me?.lane ?? 0);
   if (me) runner.setColors(paletteFor(me.color));
@@ -1318,51 +1353,59 @@ function prepareCoopRound(room) {
   lobbyScreen.classList.add('hidden');
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
-  coopResultScreen.classList.add('hidden');
+  arenaResultScreen.classList.add('hidden');
   hud.classList.add('hidden');
-  coopPanel.classList.add('hidden');
-  coopCountdown.classList.remove('hidden');
-  coopCountdownNum.textContent = '3';
+  arenaPanel.classList.add('hidden');
+  arenaOutEl.classList.add('hidden');
+  livesPill.classList.remove('hidden');
+  arenaCountdown.classList.remove('hidden');
+  arenaCountdownNum.textContent = '3';
   remoteLabels.classList.remove('hidden');
-  document.body.classList.add('coop-mode');
+  document.body.classList.add('arena-mode');
   pauseBtn.classList.add('hidden');
-  setNotice(coopResultNotice, '');
+  arenaTimerEl.textContent = '00:00';
+  arenaMyCoinsEl.textContent = '0';
+  setNotice(arenaResultNotice, '');
   setNotice(lobbyRoomNotice, '');
   mode = 'countdown';
 }
 
-function beginCoopRound(room) {
+function beginArenaRound(room) {
   mode = 'playing';
   online.busy = false;
   titleScreen.classList.add('hidden');
   lobbyScreen.classList.add('hidden');
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
-  coopResultScreen.classList.add('hidden');
-  coopCountdown.classList.add('hidden');
+  arenaResultScreen.classList.add('hidden');
+  arenaCountdown.classList.add('hidden');
   hud.classList.remove('hidden');
-  coopPanel.classList.remove('hidden');
+  arenaPanel.classList.remove('hidden');
+  arenaOutEl.classList.add('hidden');
+  livesPill.classList.remove('hidden');
   clearTimeout(hintTimer);
   hintEl.classList.remove('hidden', 'fade');
   hintTimer = setTimeout(() => hintEl.classList.add('fade'), 7000);
   audio.ensure();
   audio.start();
-  coopElapsed = getCoopElapsedSeconds();
-  updateCoopHud(room);
+  arenaElapsed = getArenaElapsedSeconds();
+  updateArenaHud(room);
 }
 
-function finishCoopRound(room) {
+function finishArenaRound(room) {
   const first = mode !== 'results';
   mode = 'results';
   online.busy = false;
-  coopElapsed = room.durationMs / 1000;
-  coopCountdown.classList.add('hidden');
+  arenaElapsed = getArenaElapsedSeconds();
+  arenaCountdown.classList.add('hidden');
   lobbyScreen.classList.add('hidden');
   hud.classList.add('hidden');
-  coopPanel.classList.add('hidden');
+  arenaPanel.classList.add('hidden');
+  arenaOutEl.classList.add('hidden');
+  livesPill.classList.add('hidden');
   remoteLabels.classList.add('hidden');
-  renderCoopResults(room);
-  coopResultScreen.classList.remove('hidden');
+  renderArenaResults(room);
+  arenaResultScreen.classList.remove('hidden');
   if (first) audio.record();
 }
 
@@ -1380,23 +1423,23 @@ function handleIncomingRoom(room) {
   }
 
   if (room.status === 'countdown') {
-    if (online.roundSeed !== room.seed) prepareCoopRound(room);
+    if (online.roundSeed !== room.seed) prepareArenaRound(room);
     else updateRemoteStates(room);
     return;
   }
 
   if (room.status === 'racing') {
-    if (online.roundSeed !== room.seed) prepareCoopRound(room);
+    if (online.roundSeed !== room.seed) prepareArenaRound(room);
     updateRemoteStates(room);
-    if (mode !== 'playing') beginCoopRound(room);
-    updateCoopHud(room);
+    if (mode !== 'playing') beginArenaRound(room);
+    updateArenaHud(room);
     return;
   }
 
   if (room.status === 'results') {
-    if (online.roundSeed !== room.seed) prepareCoopRound(room);
+    if (online.roundSeed !== room.seed) prepareArenaRound(room);
     updateRemoteStates(room);
-    finishCoopRound(room);
+    finishArenaRound(room);
   }
 }
 
@@ -1436,6 +1479,8 @@ function prepareRemoteRunners(room) {
       label,
       labelName,
       labelStatus,
+      distanceTarget: p.distance,
+      distance: p.distance,
       laneTarget: p.lane,
       laneValue: p.lane,
       yTarget: p.y,
@@ -1445,6 +1490,8 @@ function prepareRemoteRunners(room) {
       heading: 0,
       sliding: p.sliding,
       alive: p.alive,
+      lives: p.lives,
+      eliminated: p.eliminated,
       connected: p.connected,
       _status: '__unset__',
     });
@@ -1458,36 +1505,53 @@ function updateRemoteStates(room) {
     if (!r) continue;
     r.name = p.name;
     r.color = p.color;
+    r.distanceTarget = p.distance;
     r.laneTarget = p.lane;
     r.yTarget = p.y;
     r.sliding = p.sliding;
     r.alive = p.alive;
+    r.lives = p.lives;
+    r.eliminated = p.eliminated;
     r.connected = p.connected;
     if (r.labelName.textContent !== p.name) r.labelName.textContent = p.name;
     r.label.style.setProperty('--player-color', paletteFor(p.color).shirt);
-    const status = !p.connected ? '离线' : !p.alive ? '归队中' : '';
+    const status = !p.connected ? '离线' : p.eliminated ? '已出局' : !p.alive ? '倒地中' : '';
     if (r._status !== status) {
       r._status = status;
       r.labelStatus.textContent = status;
-      r.label.classList.toggle('is-down', p.connected && !p.alive);
+      r.label.classList.toggle('is-down', p.connected && !p.eliminated && !p.alive);
+      r.label.classList.toggle('is-out', p.eliminated);
       r.label.classList.toggle('is-offline', !p.connected);
     }
   }
 }
 
 /**
- * Teammates share the exact forward progress, so they stay in frame. Their
- * logical lane is unchanged; a small cosmetic lateral offset only prevents
- * bodies/name tags from stacking when several colleagues pick the same lane.
+ * Remote players are cosmetic ghosts on their own independent progress.
+ * Their metres come from their own snapshots; we interpolate and only draw
+ * them inside the section range generated for the local runner. A small
+ * cosmetic lateral offset is used only when runners are actually neck-and-neck
+ * in the same lane, so tied players do not stack on top of each other.
  */
 function updateRemoteRunners(dt, moving) {
   if (online.remotes.size === 0 || online.roundSeed === null) return;
+
+  for (const r of online.remotes.values()) {
+    r.distance += (r.distanceTarget - r.distance) * (1 - Math.exp(-dt * 18));
+    r.laneValue = damp(r.laneValue, r.laneTarget, 18, dt);
+    r.y += (r.yTarget - r.y) * (1 - Math.exp(-dt * 22));
+  }
+
   const groups = new Map([
     [-1, []],
     [0, []],
     [1, []],
   ]);
   for (const r of online.remotes.values()) {
+    if (Math.abs(r.distance - G.s) > 2.5) {
+      r.desiredOffset = 0;
+      continue;
+    }
     const lane = Math.round(r.laneTarget);
     if (groups.has(lane)) groups.get(lane).push(r);
   }
@@ -1512,24 +1576,32 @@ function updateRemoteRunners(dt, moving) {
     });
   }
 
-  const speed = Math.max(START_SPEED, G.speed || START_SPEED);
   camera.updateMatrixWorld();
+  const firstS = world.sections[0]?.startS ?? 0;
+  const tailS = world.tail?.s ?? 0;
   for (const r of online.remotes.values()) {
     r.offset += (r.desiredOffset - r.offset) * (1 - Math.exp(-dt * 10));
-    r.laneValue = damp(r.laneValue, r.laneTarget, 18, dt);
-    r.y += (r.yTarget - r.y) * (1 - Math.exp(-dt * 22));
-    world.lanePointAt(G.s, r.laneValue + r.offset / LANE_WIDTH, remotePos);
-    r.heading += angleDelta(r.heading, pathHeadingAt(G.s, r.laneValue)) * (1 - Math.exp(-dt * 14));
+    const inGeneratedTrack = r.distance >= firstS && r.distance <= tailS - 10;
+    r.runner.root.visible = inGeneratedTrack;
+    if (!inGeneratedTrack) {
+      r.label.classList.add('label-hidden');
+      continue;
+    }
+
+    world.lanePointAt(r.distance, r.laneValue + r.offset / LANE_WIDTH, remotePos);
+    r.heading +=
+      angleDelta(r.heading, pathHeadingAt(r.distance, r.laneValue)) * (1 - Math.exp(-dt * 14));
     r.runner.root.position.set(remotePos.x, r.y, remotePos.z);
     r.runner.root.rotation.y = -r.heading;
-    r.runner.setGhost(!r.connected || !r.alive);
+    const stunned = r.connected && !r.eliminated && !r.alive;
+    r.runner.setGhost(!r.connected || stunned);
     r.runner.setShield(false);
     r.runner.update(dt, {
-      speed,
+      speed: speedAtDistance(r.distance),
       grounded: r.y <= 0.01,
       sliding: r.sliding && r.alive && r.connected,
       lean: r.laneTarget - r.laneValue,
-      moving: moving && r.alive && r.connected,
+      moving: moving && r.alive && r.connected && !r.eliminated,
       dead: !r.alive,
     });
 
@@ -1551,8 +1623,8 @@ function updateRemoteRunners(dt, moving) {
   }
 }
 
-function updateCoopCountdown(dt) {
-  coopElapsed = 0;
+function updateArenaCountdown(dt) {
+  arenaElapsed = 0;
   G.s = 0;
   G.speed = START_SPEED;
   G.laneValue = damp(G.laneValue, G.targetLane, 18, dt);
@@ -1572,18 +1644,73 @@ function updateCoopCountdown(dt) {
   const count = Math.max(1, Math.min(99, Math.ceil(stillMs / 1000)));
   if (count !== online.lastCountdown) {
     online.lastCountdown = count;
-    coopCountdownNum.textContent = String(count);
-    coopCountdownNum.style.animation = 'none';
-    void coopCountdownNum.offsetWidth;
-    coopCountdownNum.style.animation = '';
+    arenaCountdownNum.textContent = String(count);
+    arenaCountdownNum.style.animation = 'none';
+    void arenaCountdownNum.offsetWidth;
+    arenaCountdownNum.style.animation = '';
   }
 }
 
-function updateCoopPlaying(dt) {
-  coopElapsed = getCoopElapsedSeconds();
-  G.s = distanceAtElapsed(coopElapsed);
+function updateArenaPlaying(dt) {
+  arenaElapsed = getArenaElapsedSeconds();
   G.speed = speedAtDistance(G.s);
   world.ensureAhead(G.s, 190);
+
+  // First hit: freeze this runner in place for a short recovery, then let
+  // them continue from their own metre. Second hit (eliminated) never resumes.
+  if (!G.alive && !G.eliminated) {
+    G.downT = Math.max(0, G.downT - dt);
+    if (G.downT === 0) {
+      G.alive = true;
+      G.invuln = Math.max(G.invuln, ARENA_RESPAWN_INVULN);
+      runner.setGhost(false);
+      showToast('重新起身 · 短暂无敌');
+      audio.powerup();
+    }
+  }
+
+  if (G.alive && !G.eliminated) {
+    // Individual progress: every runner integrates its own distance locally.
+    G.s += G.speed * dt;
+
+    if (!G.grounded) {
+      G.vy -= GRAVITY * dt;
+      G.y += G.vy * dt;
+      if (G.y <= 0) {
+        G.y = 0;
+        G.vy = 0;
+        G.grounded = true;
+        if (G.slideQueued) {
+          G.slideQueued = false;
+          G.slideT = SLIDE_TIME;
+        }
+      }
+    }
+
+    G.slideT = Math.max(0, G.slideT - dt);
+    G.magnetT = Math.max(0, G.magnetT - dt);
+    G.shieldT = Math.max(0, G.shieldT - dt);
+    G.invuln = Math.max(0, G.invuln - dt);
+    if (G.streakT > 0) {
+      G.streakT -= dt;
+      if (G.streakT <= 0) G.streak = 0;
+    }
+
+    handleEntities();
+    if (mode !== 'playing') return;
+  } else {
+    // Stunned/eliminated runners do not advance their own distance, but
+    // power-up timers and streak decay should still elapse normally.
+    G.slideT = 0;
+    G.slideQueued = false;
+    G.magnetT = Math.max(0, G.magnetT - dt);
+    G.shieldT = Math.max(0, G.shieldT - dt);
+    G.invuln = Math.max(0, G.invuln - dt);
+    if (G.streakT > 0) {
+      G.streakT -= dt;
+      if (G.streakT <= 0) G.streak = 0;
+    }
+  }
 
   let guard = 0;
   while (guard++ < 8) {
@@ -1596,43 +1723,6 @@ function updateCoopPlaying(dt) {
 
   G.laneValue = damp(G.laneValue, G.targetLane, 18, dt);
   if (Math.abs(G.laneValue - G.targetLane) < 0.003) G.laneValue = G.targetLane;
-
-  if (!G.grounded) {
-    G.vy -= GRAVITY * dt;
-    G.y += G.vy * dt;
-    if (G.y <= 0) {
-      G.y = 0;
-      G.vy = 0;
-      G.grounded = true;
-      if (G.slideQueued) {
-        G.slideQueued = false;
-        G.slideT = SLIDE_TIME;
-      }
-    }
-  }
-
-  G.slideT = Math.max(0, G.slideT - dt);
-  G.magnetT = Math.max(0, G.magnetT - dt);
-  G.shieldT = Math.max(0, G.shieldT - dt);
-  G.invuln = Math.max(0, G.invuln - dt);
-  if (G.streakT > 0) {
-    G.streakT -= dt;
-    if (G.streakT <= 0) G.streak = 0;
-  }
-
-  if (G.downT > 0) {
-    G.downT = Math.max(0, G.downT - dt);
-    if (G.downT === 0) {
-      G.alive = true;
-      G.invuln = Math.max(G.invuln, COOP_RESPAWN_INVULN);
-      runner.setGhost(false);
-      showToast('已归队 · 短暂无敌');
-      audio.powerup();
-    }
-  }
-
-  handleEntities();
-  if (mode !== 'playing') return;
 
   const removed = world.cleanup(G.s);
   if (removed) G.secIndex -= removed;
@@ -1654,7 +1744,7 @@ function updateCoopPlaying(dt) {
     grounded: G.grounded,
     sliding: G.slideT > 0 && G.grounded && G.alive,
     lean: G.targetLane - G.laneValue,
-    moving: G.alive,
+    moving: G.alive && !G.eliminated,
     dead: !G.alive,
   });
   runner.setShield(G.alive && G.shieldT > 0);
@@ -1663,7 +1753,7 @@ function updateCoopPlaying(dt) {
   const stamp = performance.now();
   if (stamp - online.lastProgressSent >= 60) {
     online.lastProgressSent = stamp;
-    sendCoopProgress();
+    sendArenaProgress();
   }
 }
 
@@ -1802,7 +1892,7 @@ window.addEventListener('keydown', (e) => {
       document.activeElement?.tagName !== 'BUTTON'
     ) {
       e.preventDefault();
-      requestStartCoop();
+      requestStartArena();
     }
     return;
   }
@@ -1912,7 +2002,7 @@ $('resumeBtn').addEventListener('click', (e) => {
 });
 $('pauseHomeBtn').addEventListener('click', home);
 $('homeBtn').addEventListener('click', home);
-$('coopBtn').addEventListener('click', (e) => {
+$('arenaBtn').addEventListener('click', (e) => {
   e.currentTarget.blur();
   openOnlineLobby();
 });
@@ -1926,15 +2016,19 @@ roomCodeInput.addEventListener('input', () => {
   const clean = sanitizeRoomCode(roomCodeInput.value);
   if (roomCodeInput.value !== clean) roomCodeInput.value = clean;
 });
-startCoopBtn.addEventListener('click', (e) => {
+startArenaBtn.addEventListener('click', (e) => {
   e.currentTarget.blur();
-  requestStartCoop();
+  requestStartArena();
 });
-coopRematchBtn.addEventListener('click', (e) => {
+arenaRematchBtn.addEventListener('click', (e) => {
   e.currentTarget.blur();
   requestRematch();
 });
-$('coopLeaveBtn').addEventListener('click', () => leaveOnline());
+$('arenaLeaveBtn').addEventListener('click', () => leaveOnline());
+arenaSideLeaveBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  leaveOnline();
+});
 copyInviteBtn.addEventListener('click', async (e) => {
   e.currentTarget.blur();
   let copied = false;
@@ -2017,10 +2111,10 @@ function frame(now) {
   }
 
   if (mode === 'playing') {
-    if (online.roundSeed !== null) updateCoopPlaying(dt);
+    if (online.roundSeed !== null) updateArenaPlaying(dt);
     else updatePlaying(dt);
   } else if (mode === 'countdown') {
-    updateCoopCountdown(dt);
+    updateArenaCountdown(dt);
   } else if (mode === 'dying') {
     updateDying(dt);
   } else if (mode === 'title') {
@@ -2040,7 +2134,7 @@ function frame(now) {
   if (online.roundSeed !== null && (mode === 'countdown' || mode === 'playing')) {
     updateRemoteRunners(dt, mode === 'playing');
   }
-  world.update(online.roundSeed !== null ? coopElapsed : time);
+  world.update(online.roundSeed !== null ? arenaElapsed : time);
   updateFireflies(time);
   gradePass.uniforms.uTime.value = time;
   composer.render();
@@ -2071,21 +2165,23 @@ window.__templeDash = {
   startRun,
   home,
   togglePause,
-  /** Debug/test hook: trigger the normal hit path (single-player game over, co-op knockdown). */
+  /** Debug/test hook: trigger the normal hit path (solo game over / arena life loss). */
   knockdown(reason = 'low') {
     die(reason);
   },
-  get coop() {
+  get arena() {
     const room = online.room;
     return {
       selfId: online.selfId,
       roundSeed: online.roundSeed,
       connected: !!online.client?.connected,
       clockOffset: online.client?.clockOffset ?? 0,
-      elapsed: coopElapsed,
+      elapsed: arenaElapsed,
       alive: G.alive,
       downT: G.downT,
-      coopHits: G.coopHits,
+      lives: G.lives,
+      eliminated: G.eliminated,
+      localShirt: `#${runner._colorSlots.shirt.color.getHexString()}`,
       room: room
         ? {
             code: room.code,
@@ -2093,11 +2189,10 @@ window.__templeDash = {
             hostId: room.hostId,
             seed: room.seed,
             startAt: room.startAt,
-            endsAt: room.endsAt,
-            durationMs: room.durationMs,
+            endedAt: room.endedAt,
+            elapsedMs: room.elapsedMs,
+            maxLives: room.maxLives,
             round: room.round,
-            distance: room.distance,
-            teamScore: room.teamScore,
             players: room.players.map((p) => ({ ...p })),
           }
         : null,
@@ -2105,11 +2200,16 @@ window.__templeDash = {
         id: r.id,
         name: r.name,
         color: r.color,
+        distance: r.distance,
+        distanceTarget: r.distanceTarget,
         lane: r.laneTarget,
         offset: r.offset,
         alive: r.alive,
+        lives: r.lives,
+        eliminated: r.eliminated,
         connected: r.connected,
         ghost: r.runner._ghost,
+        shirt: `#${r.runner._colorSlots.shirt.color.getHexString()}`,
         x: r.runner.root.position.x,
         y: r.runner.root.position.y,
         z: r.runner.root.position.z,

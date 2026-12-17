@@ -13,8 +13,8 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23efb44c' stroke='%238a5a1d' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='15' fill='none' stroke='%23fff0c0' stroke-width='4'/%3E%3C/svg%3E"
     />
     <title>古庙狂奔 · Temple Dash</title>
-    <script type="module" crossorigin src="./assets/index-BE-KBsMl.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BuxxqJP5.css">
+    <script type="module" crossorigin src="./assets/index-CyyTsBVW.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CRoqAAaJ.css">
   </head>
   <body>
     <div id="app">
@@ -26,7 +26,7 @@
       <div id="hud" class="hidden">
         <div class="hud-top">
           <div class="score-box">
-            <div class="mini-label">分数 · SCORE</div>
+            <div id="scoreLabel" class="mini-label">分数 · SCORE</div>
             <div id="score" class="score-value">0</div>
             <div class="score-sub"><span id="distance">0</span> m</div>
           </div>
@@ -35,6 +35,10 @@
             <div class="coin-pill" aria-label="金币">
               <span class="coin-glyph"></span>
               <span id="coinCount">0</span>
+            </div>
+            <div id="livesPill" class="lives-pill hidden" aria-label="剩余生命">
+              <span class="lives-label">生命</span>
+              <span id="livesHearts" class="lives-hearts">♥♥</span>
             </div>
             <div class="best-pill">最佳 <span id="bestTop">0</span></div>
             <div class="powerup-bar">
@@ -67,15 +71,20 @@
           </div>
         </div>
 
-        <aside id="coopPanel" class="coop-panel hidden" aria-label="并肩跑实时排行">
-          <div class="coop-head">
-            <span class="coop-live"><i></i>并肩跑</span>
-            <span id="coopTimer" class="coop-timer">02:00</span>
+        <aside id="arenaPanel" class="arena-panel hidden" aria-label="金币排行榜">
+          <div class="arena-head">
+            <span class="arena-live"><i></i>金币排行榜</span>
+            <span id="arenaTimer" class="arena-timer">00:00</span>
           </div>
-          <div class="coop-team"><span>团队总分</span><b id="coopTeamScore">0</b></div>
-          <ol id="coopRank" class="coop-rank"></ol>
-          <p class="coop-rule">撞倒后 2 秒归队 · 队友之间不碰撞</p>
+          <div class="arena-me"><span>我的金币</span><b id="arenaMyCoins">0</b></div>
+          <ol id="arenaRank" class="arena-rank"></ol>
+          <p class="arena-rule">每人 2 条命 · 命用完变观战<br />没有终点 · 金币多者领先</p>
+          <button id="arenaSideLeaveBtn" class="arena-leave" type="button">离开房间</button>
         </aside>
+        <div id="arenaOut" class="arena-out hidden" role="status">
+          <strong>你已出局</strong>
+          <span>两条命都用完了 · 观战中，等待其他同事</span>
+        </div>
 
         <div id="toast" class="toast"></div>
 
@@ -103,12 +112,12 @@
               <span>开始奔跑</span>
               <span class="keycap">Enter</span>
             </button>
-            <button id="coopBtn" class="btn coop" type="button">
-              <span>局域网并肩跑</span>
+            <button id="arenaBtn" class="btn arena" type="button">
+              <span>局域网金币竞技</span>
               <span class="keycap">2–8 人</span>
             </button>
           </div>
-          <p class="title-coop-note">同一 WiFi 下的同事，一起跑同一条赛道。</p>
+          <p class="title-arena-note">同一 WiFi 下的同事，各跑各的，看谁金币多。</p>
           <p id="titleNotice" class="title-notice hidden" role="alert"></p>
 
           <div class="controls-grid">
@@ -150,13 +159,13 @@
       <section id="lobbyScreen" class="overlay dim-overlay hidden">
         <div class="panel lobby-panel">
           <div class="lobby-topline">
-            <span class="mini-label">局域网 · 并肩跑</span>
+            <span class="mini-label">局域网 · 金币竞技</span>
             <button id="lobbyBackBtn" class="btn text lobby-back" type="button">返回标题</button>
           </div>
 
           <div id="lobbyEntry">
-            <h2 id="lobbyEntryTitle">一起跑，才热闹</h2>
-            <p id="lobbyEntrySub" class="panel-sub">同一 WiFi · 电脑键盘 · 2–8 人 · 每局 2 分钟</p>
+            <h2 id="lobbyEntryTitle">各跑各的，看谁金币多</h2>
+            <p id="lobbyEntrySub" class="panel-sub">同一 WiFi · 电脑键盘 · 2–8 人 · 每人 2 条命</p>
             <div id="lobbyEntryNotice" class="form-notice hidden" role="alert"></div>
             <form id="joinForm" class="lobby-form" novalidate>
               <label class="field" for="playerName">
@@ -177,7 +186,7 @@
               </label>
               <div class="lobby-entry-actions">
                 <button id="createRoomBtn" class="btn primary" type="button">创建房间</button>
-                <button id="joinRoomBtn" class="btn coop" type="submit">加入房间</button>
+                <button id="joinRoomBtn" class="btn arena" type="submit">加入房间</button>
               </div>
             </form>
             <p id="lobbyConnectStatus" class="lobby-status">正在连接主机…</p>
@@ -195,14 +204,14 @@
               </div>
               <div class="lobby-round-info">
                 <span class="mini-label">本局</span>
-                <span id="lobbyRoundText">2 分钟 · 一起跑</span>
+                <span id="lobbyRoundText">无终点 · 金币竞技</span>
               </div>
             </div>
             <div class="invite-box">
               <label class="field-label" for="inviteLink">把邀请链接发给同一 WiFi 下的同事</label>
               <div class="invite-row">
                 <input id="inviteLink" class="invite-link" type="text" readonly />
-                <button id="copyInviteBtn" class="btn coop small" type="button">复制链接</button>
+                <button id="copyInviteBtn" class="btn arena small" type="button">复制链接</button>
               </div>
             </div>
             <div class="lobby-players-head">
@@ -212,21 +221,23 @@
             <ul id="lobbyPlayers" class="lobby-players"></ul>
             <p id="lobbyRoomNotice" class="form-notice hidden" role="alert"></p>
             <div class="lobby-room-actions">
-              <button id="startCoopBtn" class="btn primary" type="button">
-                开始并肩跑 <span class="keycap">Enter</span>
+              <button id="startArenaBtn" class="btn primary" type="button">
+                开始金币竞技 <span class="keycap">Enter</span>
               </button>
               <p id="lobbyWaitHost" class="lobby-wait hidden">等房主开始，倒计时后会自动进入。</p>
             </div>
-            <div class="lobby-footnote">至少 2 人才能出发。开局后暂时不能加入新同事；本局结束时全队自动结算。</div>
+            <div class="lobby-footnote">
+              至少 2 人才能开始。各跑各的进度，能在路上看到彼此；每人 2 条命，全员出局后按金币数结算。
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- ======================= CO-OP COUNTDOWN ======================= -->
-      <div id="coopCountdown" class="coop-countdown hidden" aria-live="assertive">
-        <div class="coop-countdown-eyebrow">并肩出发</div>
-        <div id="coopCountdownNum" class="coop-countdown-num">3</div>
-        <div class="coop-countdown-sub">保持队形，一起穿过古庙</div>
+      <!-- ======================= ARENA COUNTDOWN ======================= -->
+      <div id="arenaCountdown" class="arena-countdown hidden" aria-live="assertive">
+        <div class="arena-countdown-eyebrow">金币竞技</div>
+        <div id="arenaCountdownNum" class="arena-countdown-num">3</div>
+        <div class="arena-countdown-sub">各跑各的 · 两条命 · 看谁金币多</div>
       </div>
 
       <!-- ======================= PAUSE ======================= -->
@@ -275,25 +286,25 @@
         </div>
       </section>
 
-      <!-- ======================= CO-OP RESULTS ======================= -->
-      <section id="coopResultScreen" class="overlay dim-overlay hidden">
-        <div class="panel coop-result-panel">
-          <div class="over-eyebrow">并肩跑 · 本局结束</div>
-          <h2>一起抵达终点</h2>
-          <div id="coopWinner" class="coop-winner"></div>
-          <div class="coop-team-result">
-            <span>团队总分</span>
-            <b id="coopResultTeam">0</b>
+      <!-- ======================= ARENA RESULTS ======================= -->
+      <section id="arenaResultScreen" class="overlay dim-overlay hidden">
+        <div class="panel arena-result-panel">
+          <div class="over-eyebrow">金币竞技 · 全员出局</div>
+          <h2>本局金币王</h2>
+          <div id="arenaWinner" class="arena-winner"></div>
+          <div class="arena-top-coins">
+            <span>本局最多金币</span>
+            <b id="arenaTopCoins">0</b><small>枚</small>
           </div>
-          <ol id="coopResultList" class="coop-result-list"></ol>
-          <p class="coop-result-rule">个人得分 = 共同距离 + 金币 × 10 − 撞倒 × 25</p>
-          <p id="coopResultNotice" class="form-notice hidden" role="alert"></p>
+          <ol id="arenaResultList" class="arena-result-list"></ol>
+          <p class="arena-result-rule">金币多者获胜；金币相同则比距离。每人 2 条命，命用完即出局。</p>
+          <p id="arenaResultNotice" class="form-notice hidden" role="alert"></p>
           <div class="btn-stack">
-            <button id="coopRematchBtn" class="btn primary" type="button">
+            <button id="arenaRematchBtn" class="btn primary" type="button">
               再来一局 <span class="keycap">Enter</span>
             </button>
-            <p id="coopWaitHost" class="coop-wait-host hidden">等待房主开始下一局…</p>
-            <button id="coopLeaveBtn" class="btn text" type="button">离开房间，回到标题</button>
+            <p id="arenaWaitHost" class="arena-wait-host hidden">等待房主开始下一局…</p>
+            <button id="arenaLeaveBtn" class="btn text" type="button">离开房间，回到标题</button>
           </div>
         </div>
       </section>

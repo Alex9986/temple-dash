@@ -5,19 +5,18 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { COOP_DOWN_PENALTY, distanceAtElapsed } from '../src/config.js';
 
 export const MAX_PLAYERS = 8;
+export const PLAYER_LIVES = 2;
 export const DEFAULT_PORT = 3000;
-export const DEFAULT_ROUND_MS = 120_000;
 export const DEFAULT_COUNTDOWN_MS = 3_000;
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 // Spread the starting formation across the three lanes, host in the centre.
 const START_LANES = [0, -1, 1, 0, 1, -1, 0, 1];
 const MAX_NAME_LENGTH = 12;
-const MAX_COINS = 9_999;
-const MAX_DOWNS = 9_999;
+const MAX_COINS = 99_999;
+const MAX_DISTANCE = 1_000_000;
 const DEFAULT_DIST_DIR = path.resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 
 const MIME_TYPES = {
@@ -122,18 +121,15 @@ function sendText(res, status, text) {
 }
 
 /**
- * Starts the authoritative room/time server and optionally serves the built
- * game from dist/. Player movement stays client-side; the server owns rooms,
- * round state, seeds, the shared clock and the score table.
+ * Starts the room server and optionally serves the built game from dist/.
+ * Each player runs their own endless track in the browser and sends progress.
+ * The server owns rooms, seeds, the start clock, lives, coins and the moment
+ * when every player has run out of lives.
  */
 export async function startLanServer(options = {}) {
   const host = options.host ?? process.env.HOST ?? '0.0.0.0';
   const requestedPort = options.port ?? Number(process.env.PORT || DEFAULT_PORT);
-  const envRoundSeconds = Number(process.env.ROUND_SECONDS);
   const envCountdownSeconds = Number(process.env.COUNTDOWN_SECONDS);
-  const roundMs =
-    options.roundMs ??
-    Math.max(1_000, (Number.isFinite(envRoundSeconds) && envRoundSeconds > 0 ? envRoundSeconds : DEFAULT_ROUND_MS / 1000) * 1000);
   const countdownMs =
     options.countdownMs ??
     Math.max(0, (Number.isFinite(envCountdownSeconds) && envCountdownSeconds >= 0 ? envCountdownSeconds : DEFAULT_COUNTDOWN_MS / 1000) * 1000);
@@ -179,10 +175,9 @@ export async function startLanServer(options = {}) {
     const now = Date.now();
     let elapsedMs = 0;
     if (room.startAt !== null) {
-      elapsedMs = room.status === 'results' ? room.durationMs : now - room.startAt;
-      elapsedMs = Math.max(0, Math.min(room.durationMs, elapsedMs));
+      const end = room.status === 'results' && room.endedAt !== null ? room.endedAt : now;
+      elapsedMs = Math.max(0, end - room.startAt);
     }
-    const distance = Math.floor(distanceAtElapsed(elapsedMs / 1000));
     const players = [...room.players.values()].map((p) => ({
       id: p.id,
       name: p.name,
@@ -190,12 +185,13 @@ export async function startLanServer(options = {}) {
       host: p.id === room.hostId,
       connected: p.connected,
       coins: p.coins,
-      downs: p.downs,
+      distance: p.distance,
+      lives: p.lives,
+      eliminated: p.eliminated,
       lane: p.lane,
       y: p.y,
       sliding: p.sliding,
       alive: p.alive,
-      score: Math.max(0, Math.min(9_999_999, distance + p.coins * 10 - p.downs * COOP_DOWN_PENALTY)),
     }));
     return {
       type: 'room',
@@ -207,12 +203,11 @@ export async function startLanServer(options = {}) {
         hostId: room.hostId,
         seed: room.seed,
         startAt: room.startAt,
-        endsAt: room.endsAt,
-        durationMs: room.durationMs,
+        endedAt: room.endedAt,
+        elapsedMs,
         countdownMs: room.countdownMs,
+        maxLives: PLAYER_LIVES,
         round: room.round,
-        distance,
-        teamScore: players.reduce((sum, p) => sum + p.score, 0),
         players,
       },
     };
@@ -245,7 +240,9 @@ export async function startLanServer(options = {}) {
       connected: true,
       ws,
       coins: 0,
-      downs: 0,
+      distance: 0,
+      lives: PLAYER_LIVES,
+      eliminated: false,
       lane: 0,
       y: 0,
       sliding: false,
@@ -260,11 +257,13 @@ export async function startLanServer(options = {}) {
 
   function resetPlayerForRound(player, index) {
     player.coins = 0;
-    player.downs = 0;
+    player.distance = 0;
+    player.lives = PLAYER_LIVES;
+    player.eliminated = false;
+    player.alive = true;
     player.lane = START_LANES[index % START_LANES.length];
     player.y = 0;
     player.sliding = false;
-    player.alive = true;
   }
 
   function startRound(room) {
@@ -275,14 +274,14 @@ export async function startLanServer(options = {}) {
       assignHost(room);
     }
     const ready = connectedPlayers(room);
-    if (ready.length < 2) return { code: 'NOT_ENOUGH_PLAYERS', message: '至少需要 2 位同事才能并肩出发' };
+    if (ready.length < 2) return { code: 'NOT_ENOUGH_PLAYERS', message: '至少需要 2 位同事才能开始金币竞技' };
 
     const now = Date.now();
     room.round += 1;
     room.seed = newSeed(room.seed);
     room.status = 'countdown';
     room.startAt = now + room.countdownMs;
-    room.endsAt = room.startAt + room.durationMs;
+    room.endedAt = null;
     room.lastBroadcastAt = 0;
     let index = 0;
     for (const player of room.players.values()) resetPlayerForRound(player, index++);
@@ -293,8 +292,20 @@ export async function startLanServer(options = {}) {
   function finishRound(room) {
     if (room.status !== 'racing') return;
     room.status = 'results';
+    room.endedAt = Date.now();
     room.lastBroadcastAt = 0;
     broadcastRoom(room);
+  }
+
+  /** Endless race: the finish trigger is every connected player losing both lives. */
+  function maybeFinishRound(room) {
+    if (room.status !== 'racing') return false;
+    const connected = connectedPlayers(room);
+    if (connected.length > 0 && connected.every((p) => p.eliminated)) {
+      finishRound(room);
+      return true;
+    }
+    return false;
   }
 
   function leaveRoom(ws) {
@@ -306,19 +317,28 @@ export async function startLanServer(options = {}) {
     if (room.status === 'lobby' || room.status === 'results') {
       room.players.delete(player.id);
       assignHost(room);
-    } else {
-      // During a timed round a refreshed/closed tab keeps its seat and score
-      // until the round ends; it simply stops contributing fresh state.
-      player.connected = false;
-      player.ws = null;
-      player.alive = false;
-      assignHost(room);
+      if (connectedPlayers(room).length === 0) {
+        rooms.delete(room.code);
+        return;
+      }
+      broadcastRoom(room);
+      return;
     }
+
+    // Countdown/racing: a closed tab forfeits the run but keeps its coin count
+    // visible to the remaining players. If it was the last active runner, the
+    // round can now settle.
+    player.connected = false;
+    player.ws = null;
+    player.alive = false;
+    player.eliminated = true;
+    player.lives = 0;
+    assignHost(room);
     if (connectedPlayers(room).length === 0) {
       rooms.delete(room.code);
       return;
     }
-    broadcastRoom(room);
+    if (!maybeFinishRound(room)) broadcastRoom(room);
   }
 
   function handleMessage(ws, raw) {
@@ -345,8 +365,7 @@ export async function startLanServer(options = {}) {
         hostId: null,
         seed: null,
         startAt: null,
-        endsAt: null,
-        durationMs: roundMs,
+        endedAt: null,
         countdownMs,
         round: 0,
         lastBroadcastAt: 0,
@@ -407,11 +426,24 @@ export async function startLanServer(options = {}) {
     if (msg.type === 'progress') {
       if (room.status !== 'racing' || !player.connected) return;
       player.coins = clampInt(msg.coins, 0, MAX_COINS, player.coins);
-      player.downs = clampInt(msg.downs, 0, MAX_DOWNS, player.downs);
+      if (Number.isFinite(msg.distance)) {
+        player.distance = Math.round(Math.max(0, Math.min(MAX_DISTANCE, msg.distance)) * 100) / 100;
+      }
       if (msg.lane === -1 || msg.lane === 0 || msg.lane === 1) player.lane = msg.lane;
       if (Number.isFinite(msg.y)) player.y = Math.max(0, Math.min(6, msg.y));
       if (typeof msg.sliding === 'boolean') player.sliding = msg.sliding;
       if (typeof msg.alive === 'boolean') player.alive = msg.alive;
+      // Lives only ever go down within a round, no matter what a client sends.
+      if (Number.isFinite(msg.lives)) {
+        player.lives = Math.min(player.lives, clampInt(msg.lives, 0, PLAYER_LIVES, player.lives));
+      }
+      if (player.lives === 0 || msg.eliminated === true) {
+        player.eliminated = true;
+        player.lives = 0;
+        player.alive = false;
+      }
+      if (player.eliminated) player.alive = false;
+      maybeFinishRound(room);
       return;
     }
 
@@ -421,7 +453,6 @@ export async function startLanServer(options = {}) {
     }
   }
 
-  const dist = distDir;
   async function serveStatic(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.setHeader('Allow', 'GET, HEAD');
@@ -434,8 +465,8 @@ export async function startLanServer(options = {}) {
       return sendText(res, 400, 'Bad Request');
     }
     if (pathname === '/') pathname = '/index.html';
-    const filePath = path.resolve(dist, `.${pathname}`);
-    if (filePath !== dist && !filePath.startsWith(dist + path.sep)) return sendText(res, 403, 'Forbidden');
+    const filePath = path.resolve(distDir, `.${pathname}`);
+    if (filePath !== distDir && !filePath.startsWith(distDir + path.sep)) return sendText(res, 403, 'Forbidden');
 
     let stat;
     try {
@@ -465,11 +496,11 @@ export async function startLanServer(options = {}) {
     }
     if (pathname === '/api/info') {
       return sendJson(res, 200, {
-        name: '古庙狂奔 · 局域网并肩跑',
+        name: '古庙狂奔 · 局域网金币竞技',
         lanUrls: lanUrls(),
-        roundMs,
         countdownMs,
         maxPlayers: MAX_PLAYERS,
+        maxLives: PLAYER_LIVES,
       });
     }
     serveStatic(req, res).catch((error) => {
@@ -506,13 +537,9 @@ export async function startLanServer(options = {}) {
         room.lastBroadcastAt = 0;
         broadcastRoom(room);
       }
-      if (room.status === 'racing') {
-        if (now >= room.endsAt) {
-          finishRound(room);
-        } else if (now - room.lastBroadcastAt >= broadcastMs) {
-          room.lastBroadcastAt = now;
-          broadcastRoom(room);
-        }
+      if (room.status === 'racing' && now - room.lastBroadcastAt >= broadcastMs) {
+        room.lastBroadcastAt = now;
+        broadcastRoom(room);
       }
     }
   }, Math.max(5, tickMs));
@@ -554,7 +581,6 @@ export async function startLanServer(options = {}) {
     rooms,
     port: actualPort,
     host,
-    roundMs,
     countdownMs,
     get lanUrls() {
       return lanUrls();

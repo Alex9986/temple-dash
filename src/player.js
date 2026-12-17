@@ -186,7 +186,7 @@ export class Runner {
     this.armR.rotation.x = 0.3;
   }
 
-  /** Recolour the shirt/scarf for a co-op player; null restores the solo look. */
+  /** Recolour the shirt/scarf for an arena player; null restores the solo look. */
   setColors(palette = null) {
     for (const slot of ['shirt', 'shirtDark', 'scarf']) {
       this._colorSlots[slot].color.set(palette?.[slot] || this._colorDefaults[slot]);

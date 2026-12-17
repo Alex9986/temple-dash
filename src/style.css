@@ -823,7 +823,7 @@ kbd.wide {
   color: rgba(244, 232, 207, 0.45);
 }
 
-/* ------------------------------------------------------ co-op title actions */
+/* ----------------------------------------------------- arena title actions */
 
 .title-actions {
   display: flex;
@@ -837,7 +837,7 @@ kbd.wide {
   margin-top: 0;
 }
 
-.btn.coop {
+.btn.arena {
   min-width: 228px;
   margin-top: 0;
   color: #fff0d2;
@@ -850,7 +850,7 @@ kbd.wide {
   padding: 16px 23px;
 }
 
-.btn.coop:hover {
+.btn.arena:hover {
   transform: translateY(-2px);
   background: linear-gradient(180deg, rgba(43, 81, 69, 0.98), rgba(17, 42, 35, 0.98));
   box-shadow:
@@ -859,11 +859,11 @@ kbd.wide {
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-.btn.coop:active {
+.btn.arena:active {
   transform: translateY(1px);
 }
 
-.btn.coop .keycap {
+.btn.arena .keycap {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -881,7 +881,7 @@ kbd.wide {
   box-shadow: none !important;
 }
 
-.title-coop-note {
+.title-arena-note {
   margin: 11px 0 0;
   font-size: 12px;
   letter-spacing: 0.04em;
@@ -1238,10 +1238,39 @@ kbd.wide {
   text-align: center;
 }
 
-/* ------------------------------------------------- co-op HUD / characters */
+/* ----------------------------------------------- arena HUD / characters */
 
-body.coop-mode .best-pill {
+body.arena-mode .best-pill {
   display: none;
+}
+
+body.arena-mode .coin-pill {
+  display: none;
+}
+
+.lives-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 120, 104, 0.44);
+  background: rgba(45, 15, 13, 0.58);
+  color: #ffd5cc;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.lives-hearts {
+  font-family: "Avenir Next", "Helvetica Neue", sans-serif;
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  color: #ff8d7e;
+  text-shadow: 0 0 12px rgba(255, 100, 80, 0.35);
 }
 
 .remote-labels {
@@ -1292,6 +1321,7 @@ body.coop-mode .best-pill {
 }
 
 .remote-label.is-down,
+.remote-label.is-out,
 .remote-label.is-offline {
   opacity: 0.56;
 }
@@ -1300,7 +1330,7 @@ body.coop-mode .best-pill {
   display: none;
 }
 
-.coop-panel {
+.arena-panel {
   position: absolute;
   top: 94px;
   right: clamp(14px, 2.4vw, 30px);
@@ -1315,7 +1345,7 @@ body.coop-mode .best-pill {
   -webkit-backdrop-filter: blur(12px);
 }
 
-.coop-head {
+.arena-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1325,30 +1355,30 @@ body.coop-mode .best-pill {
   color: #e9c685;
 }
 
-.coop-live {
+.arena-live {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.coop-live i {
+.arena-live i {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: #81e6a4;
   box-shadow: 0 0 8px #81e6a4;
-  animation: coopPulse 1.6s ease-in-out infinite;
+  animation: arenaPulse 1.6s ease-in-out infinite;
 }
 
-@keyframes coopPulse {
+@keyframes arenaPulse {
   50% {
     opacity: 0.35;
     box-shadow: none;
   }
 }
 
-.coop-timer {
+.arena-timer {
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-size: 17px;
   letter-spacing: 0.03em;
@@ -1356,7 +1386,7 @@ body.coop-mode .best-pill {
   font-variant-numeric: tabular-nums;
 }
 
-.coop-team {
+.arena-me {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -1368,14 +1398,14 @@ body.coop-mode .best-pill {
   color: rgba(244, 232, 207, 0.6);
 }
 
-.coop-team b {
+.arena-me b {
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-size: 19px;
   color: #ffe1a0;
   font-variant-numeric: tabular-nums;
 }
 
-.coop-rank {
+.arena-rank {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1384,7 +1414,7 @@ body.coop-mode .best-pill {
   list-style: none;
 }
 
-.coop-rank-row {
+.arena-rank-row {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1394,21 +1424,26 @@ body.coop-mode .best-pill {
   line-height: 1.2;
 }
 
-.coop-rank-row.is-self {
+.arena-rank-row.is-self {
   background: rgba(240, 182, 75, 0.11);
   color: #fff2d4;
 }
 
-.coop-rank-row.is-down .coop-rank-name,
-.coop-rank-row.is-offline .coop-rank-name {
+.arena-rank-row.is-stunned .arena-rank-name,
+.arena-rank-row.is-out .arena-rank-name,
+.arena-rank-row.is-offline .arena-rank-name {
   opacity: 0.58;
 }
 
-.coop-rank-row.is-offline {
+.arena-rank-row.is-out {
+  opacity: 0.62;
+}
+
+.arena-rank-row.is-offline {
   opacity: 0.46;
 }
 
-.coop-rank-no {
+.arena-rank-no {
   width: 14px;
   flex: none;
   color: rgba(244, 232, 207, 0.45);
@@ -1418,7 +1453,7 @@ body.coop-mode .best-pill {
   text-align: center;
 }
 
-.coop-rank-dot {
+.arena-rank-dot {
   width: 9px;
   height: 9px;
   flex: none;
@@ -1427,7 +1462,7 @@ body.coop-mode .best-pill {
   box-shadow: 0 0 8px var(--player-color);
 }
 
-.coop-rank-name {
+.arena-rank-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1436,23 +1471,27 @@ body.coop-mode .best-pill {
   font-weight: 600;
 }
 
-.coop-rank-status {
+.arena-rank-hearts {
   flex: none;
-  font-size: 9.5px;
-  color: #ffb19f;
-  letter-spacing: 0.03em;
-}
-
-.coop-rank-score {
-  flex: none;
-  color: #ffe4ae;
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: #ff9d8d;
+  white-space: nowrap;
 }
 
-.coop-rule {
+.arena-rank-coins {
+  flex: none;
+  min-width: 30px;
+  color: #ffe4ae;
+  font-family: "Avenir Next", "Helvetica Neue", sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.arena-rule {
   margin: 8px 0 0;
   padding-top: 8px;
   border-top: 1px solid rgba(240, 182, 75, 0.14);
@@ -1461,9 +1500,64 @@ body.coop-mode .best-pill {
   color: rgba(244, 232, 207, 0.42);
 }
 
+.arena-leave {
+  width: 100%;
+  margin-top: 9px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(240, 182, 75, 0.18);
+  background: rgba(255, 235, 200, 0.04);
+  color: rgba(244, 232, 207, 0.55);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+
+.arena-leave:hover {
+  color: #ffe2a1;
+  border-color: rgba(240, 182, 75, 0.4);
+  background: rgba(255, 235, 200, 0.08);
+}
+
+.arena-out {
+  position: absolute;
+  top: 32%;
+  left: 50%;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 13px 24px;
+  border-radius: 14px;
+  border: 1px solid rgba(240, 182, 75, 0.34);
+  background: rgba(9, 20, 17, 0.84);
+  color: #fff0d3;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.arena-out strong {
+  font-family: var(--font-display);
+  font-size: 27px;
+  letter-spacing: 0.08em;
+  color: #ffe0a0;
+}
+
+.arena-out span {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: rgba(244, 232, 207, 0.62);
+}
+
 /* ------------------------------------------------------------ countdown */
 
-.coop-countdown {
+.arena-countdown {
   position: absolute;
   inset: 0;
   z-index: 24;
@@ -1476,7 +1570,7 @@ body.coop-mode .best-pill {
   background: radial-gradient(ellipse at 50% 48%, rgba(4, 12, 9, 0.42), rgba(3, 8, 6, 0.14) 62%, transparent 80%);
 }
 
-.coop-countdown-eyebrow {
+.arena-countdown-eyebrow {
   padding-left: 0.42em;
   font-size: 14px;
   font-weight: 700;
@@ -1485,7 +1579,7 @@ body.coop-mode .best-pill {
   text-shadow: 0 2px 16px rgba(0, 0, 0, 0.55);
 }
 
-.coop-countdown-num {
+.arena-countdown-num {
   margin-top: 2px;
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-size: clamp(140px, 24vw, 240px);
@@ -1511,7 +1605,7 @@ body.coop-mode .best-pill {
   }
 }
 
-.coop-countdown-sub {
+.arena-countdown-sub {
   margin-top: 4px;
   font-size: 14px;
   letter-spacing: 0.14em;
@@ -1519,14 +1613,14 @@ body.coop-mode .best-pill {
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
 }
 
-/* ------------------------------------------------------- co-op results */
+/* --------------------------------------------------------- arena results */
 
-.coop-result-panel {
+.arena-result-panel {
   width: min(94vw, 590px);
   padding: clamp(24px, 3.4vw, 38px);
 }
 
-.coop-winner {
+.arena-winner {
   min-height: 18px;
   margin-top: 4px;
   font-size: 13px;
@@ -1535,7 +1629,7 @@ body.coop-mode .best-pill {
   color: #ffe1a3;
 }
 
-.coop-team-result {
+.arena-top-coins {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1546,14 +1640,14 @@ body.coop-mode .best-pill {
   background: linear-gradient(180deg, rgba(240, 180, 75, 0.12), rgba(240, 180, 75, 0.03));
 }
 
-.coop-team-result span {
+.arena-top-coins span {
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.22em;
   color: rgba(244, 232, 207, 0.58);
 }
 
-.coop-team-result b {
+.arena-top-coins b {
   margin-top: 2px;
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-size: clamp(38px, 6.2vw, 56px);
@@ -1564,7 +1658,14 @@ body.coop-mode .best-pill {
   text-shadow: 0 0 36px rgba(240, 170, 60, 0.22);
 }
 
-.coop-result-list {
+.arena-top-coins small {
+  margin-top: -1px;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: rgba(244, 232, 207, 0.5);
+}
+
+.arena-result-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1575,7 +1676,7 @@ body.coop-mode .best-pill {
   list-style: none;
 }
 
-.coop-result-row {
+.arena-result-row {
   display: grid;
   grid-template-columns: 22px 10px minmax(0, 1fr) auto auto;
   align-items: center;
@@ -1587,12 +1688,12 @@ body.coop-mode .best-pill {
   text-align: left;
 }
 
-.coop-result-row.is-self {
+.arena-result-row.is-self {
   border-color: rgba(240, 182, 75, 0.34);
   background: rgba(240, 182, 75, 0.08);
 }
 
-.coop-result-rank {
+.arena-result-rank {
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-size: 13px;
   font-weight: 800;
@@ -1600,11 +1701,11 @@ body.coop-mode .best-pill {
   text-align: center;
 }
 
-.coop-result-row:first-child .coop-result-rank {
+.arena-result-row:first-child .arena-result-rank {
   color: #ffd16a;
 }
 
-.coop-result-dot {
+.arena-result-dot {
   width: 10px;
   height: 10px;
   border-radius: 50%;
@@ -1612,7 +1713,7 @@ body.coop-mode .best-pill {
   box-shadow: 0 0 9px var(--player-color);
 }
 
-.coop-result-name {
+.arena-result-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1621,13 +1722,13 @@ body.coop-mode .best-pill {
   font-weight: 700;
 }
 
-.coop-result-meta {
+.arena-result-meta {
   color: rgba(244, 232, 207, 0.5);
   font-size: 10.5px;
   white-space: nowrap;
 }
 
-.coop-result-score {
+.arena-result-score {
   min-width: 54px;
   color: #ffe1a2;
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
@@ -1637,17 +1738,17 @@ body.coop-mode .best-pill {
   text-align: right;
 }
 
-.coop-result-rule {
+.arena-result-rule {
   margin: 12px 0 0;
   font-size: 11px;
   color: rgba(244, 232, 207, 0.42);
 }
 
-.coop-result-panel .btn-stack {
+.arena-result-panel .btn-stack {
   margin-top: 18px;
 }
 
-.coop-wait-host {
+.arena-wait-host {
   margin: 0;
   padding: 13px;
   border: 1px dashed rgba(240, 182, 75, 0.26);
@@ -1746,6 +1847,13 @@ body.coop-mode .best-pill {
     width: 18px;
     height: 18px;
   }
+  .lives-pill {
+    font-size: 11px;
+    padding: 4px 12px;
+  }
+  .lives-hearts {
+    font-size: 16px;
+  }
   .icon-btn {
     width: 38px;
     height: 38px;
@@ -1804,19 +1912,19 @@ body.coop-mode .best-pill {
   .lobby-players-head span:last-child {
     display: none;
   }
-  .coop-panel {
+  .arena-panel {
     top: 76px;
     right: 10px;
     width: 188px;
     padding: 9px 10px;
   }
-  .coop-rule {
+  .arena-rule {
     display: none;
   }
-  .coop-result-meta {
+  .arena-result-meta {
     display: none;
   }
-  .coop-result-row {
+  .arena-result-row {
     grid-template-columns: 22px 10px minmax(0, 1fr) auto;
   }
 }
@@ -1825,10 +1933,10 @@ body.coop-mode .best-pill {
   .title-panel,
   .panel,
   .turn-arrow,
-  .coop-countdown-num {
+  .arena-countdown-num {
     animation: none;
   }
-  .coop-live i {
+  .arena-live i {
     animation: none;
   }
 }

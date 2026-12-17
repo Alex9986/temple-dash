@@ -237,7 +237,7 @@ export class World {
     this.templates.push(ruin);
   }
 
-  /** Pass the room's shared seed for a co-op round, or null for a fresh solo run. */
+  /** Pass the room's shared seed for an arena round, or null for a fresh solo run. */
   reset(seed = null) {
     this.setSeed(seed);
     for (const sec of this.sections) {

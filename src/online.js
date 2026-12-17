@@ -1,4 +1,4 @@
-// Browser-side WebSocket client and co-op appearance helpers.
+// Browser-side WebSocket client and arena appearance helpers.
 // The Node server only needs each player's colour INDEX, so the palette lives
 // here while the server uses the same fixed number of colour slots.
 

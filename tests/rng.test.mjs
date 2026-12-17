@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mulberry32 } from '../src/rng.js';
-import { MAX_SPEED, START_SPEED, distanceAtElapsed, speedAtDistance } from '../src/config.js';
+import { MAX_SPEED, START_SPEED, speedAtDistance } from '../src/config.js';
 
 test('mulberry32 produces the same stream for the same seed', () => {
   const a = mulberry32(0x1234abcd);
@@ -21,20 +21,8 @@ test('mulberry32 accepts a room seed of zero and stays deterministic', () => {
   assert.ok(a.some((v) => v !== 0));
 });
 
-test('distanceAtElapsed is the shared-speed integral', () => {
-  assert.equal(distanceAtElapsed(0), 0);
-  assert.equal(distanceAtElapsed(-1), 0);
-
-  let last = 0;
-  for (const seconds of [0.1, 1, 5, 15, 30, 44, 60, 120]) {
-    const distance = distanceAtElapsed(seconds);
-    assert.ok(distance > last);
-    last = distance;
-    const dt = 0.0001;
-    const numericSpeed = (distanceAtElapsed(seconds + dt) - distanceAtElapsed(seconds - dt)) / (2 * dt);
-    assert.ok(Math.abs(numericSpeed - speedAtDistance(distance)) < 0.01);
-  }
-  assert.ok(Math.abs(speedAtDistance(distanceAtElapsed(200)) - MAX_SPEED) < 1e-9);
-  assert.ok(Math.abs(distanceAtElapsed(61) - distanceAtElapsed(60) - MAX_SPEED) < 0.01);
-  assert.ok(distanceAtElapsed(1) > START_SPEED);
+test('each runner still gets the normal distance-based speed curve', () => {
+  assert.equal(speedAtDistance(0), START_SPEED);
+  assert.ok(speedAtDistance(100) > START_SPEED);
+  assert.equal(speedAtDistance(100_000), MAX_SPEED);
 });

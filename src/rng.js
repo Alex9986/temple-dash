@@ -1,4 +1,4 @@
-/** Small, fast, deterministic PRNG for shared co-op courses. */
+/** Small, fast, deterministic PRNG for shared arena courses. */
 export function mulberry32(seed) {
   let state = seed >>> 0;
   return function random() {

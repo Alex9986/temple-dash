@@ -13,6 +13,10 @@ export const SLIDE_TIME = 0.68;
 export const MAGNET_TIME = 8;
 export const SHIELD_TIME = 10;
 
+// Invincible speed burst: four seconds of immunity while speed ramps up.
+export const BOOST_TIME = 4;
+export const BOOST_MAX_MULTIPLIER = 1.85;
+
 // LAN coin-arena tuning. Every client owns its own endless run; a hit costs
 // one life and freezes that player briefly before they rejoin at their own s.
 export const ARENA_LIVES = 2;
@@ -25,6 +29,14 @@ export function speedAtDistance(s) {
 
 export function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
+}
+
+/** Speed multiplier during a speed burst, eased from 1x up to the cap. */
+export function boostMultiplier(remaining = 0) {
+  if (!(remaining > 0)) return 1;
+  const progress = clamp(1 - remaining / BOOST_TIME, 0, 1);
+  const eased = progress * progress * (3 - 2 * progress);
+  return 1 + (BOOST_MAX_MULTIPLIER - 1) * eased;
 }
 
 export function damp(current, target, lambda, dt) {

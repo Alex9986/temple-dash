@@ -112,6 +112,14 @@ export class World {
         emissive: '#164e6e',
         emissiveIntensity: 0.9,
       }),
+      boostGem: new THREE.MeshStandardMaterial({
+        color: '#ffd25e',
+        roughness: 0.22,
+        metalness: 0.45,
+        emissive: '#ff7218',
+        emissiveIntensity: 1.3,
+        flatShading: true,
+      }),
       grass: new THREE.MeshStandardMaterial({
         color: '#ffffff',
         roughness: 1,
@@ -1020,6 +1028,22 @@ export class World {
         tip.position.set(side * 0.28, -0.02, 0);
         group.add(tip);
       }
+    } else if (type === 'boost') {
+      // Gold comet with two speed trails: invincible speed burst.
+      const core = new THREE.Mesh(this.geos.ico, this.mats.boostGem);
+      core.scale.set(0.34, 0.34, 0.34);
+      group.add(core);
+      const ring = new THREE.Mesh(this.geos.torus, this.mats.boostGem);
+      ring.scale.setScalar(1.25);
+      ring.rotation.x = Math.PI / 2.6;
+      group.add(ring);
+      for (const side of [-1, 1]) {
+        const trail = new THREE.Mesh(this.geos.cone, this.mats.boostGem);
+        trail.scale.set(0.12, 0.55, 0.12);
+        trail.position.set(side * 0.22, -0.12, 0.18);
+        trail.rotation.x = Math.PI / 2;
+        group.add(trail);
+      }
     } else {
       const gem = new THREE.Mesh(this.geos.ico, this.mats.shieldGem);
       gem.scale.set(0.33, 0.4, 0.33);
@@ -1145,7 +1169,9 @@ export class World {
         cursor += 3;
       } else if (r < 0.89 && sec.startS + cursor - lastPower > 200) {
         const lane = this.pick(ALL_LANES);
-        this._powerup(sec, cursor, lane, this._rng() < 0.5 ? 'magnet' : 'shield', list);
+        const roll = this._rng();
+        const type = roll < 0.34 ? 'magnet' : roll < 0.67 ? 'boost' : 'shield';
+        this._powerup(sec, cursor, lane, type, list);
         lastPower = sec.startS + cursor;
         cursor += 3;
       } else {

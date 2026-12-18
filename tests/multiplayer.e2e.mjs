@@ -174,6 +174,10 @@ try {
     { timeout: 2_000 },
   );
 
+  await Promise.all([
+    host.page.waitForFunction(() => window.__templeDash.arena.elapsed > 0.7, undefined, { timeout: 3_000 }),
+    guest.page.waitForFunction(() => window.__templeDash.arena.elapsed > 0.7, undefined, { timeout: 3_000 }),
+  ]);
   const hostArena = await host.page.evaluate(() => window.__templeDash.arena);
   const guestArena = await guest.page.evaluate(() => window.__templeDash.arena);
   assert.equal(hostArena.room.status, 'racing');
@@ -283,6 +287,35 @@ try {
 
   await host.page.screenshot({ path: path.join(outputDir, '04-gameplay-host.png') });
   await guest.page.screenshot({ path: path.join(outputDir, '05-gameplay-guest.png') });
+
+  // -------- Invincible speed burst: local effect + teammate relay --------
+  await host.page.evaluate(() => {
+    const td = window.__templeDash;
+    td.state.invuln = 0;
+    td.giveBoost();
+  });
+  await host.page.waitForSelector('#boostChip:not(.hidden)', { timeout: 2_000 });
+  assert.equal(await host.page.isVisible('#boostChip'), true);
+  await guest.page.waitForFunction(
+    () => window.__templeDash.arena.remotes[0]?.boost > 0 && window.__templeDash.arena.remotes[0]?.boosting === true,
+    undefined,
+    { timeout: 2_500 },
+  );
+  await host.page.waitForFunction(
+    () => window.__templeDash.state.boostT < 2 && window.__templeDash.state.speed > 22,
+    undefined,
+    { timeout: 3_000 },
+  );
+  await host.page.waitForFunction(() => window.__templeDash.state.boostT === 0, undefined, { timeout: 6_000 });
+  await host.page.waitForFunction(
+    () => document.querySelector('#boostChip').classList.contains('hidden'),
+    undefined,
+    { timeout: 2_000 },
+  );
+  assert.equal(await host.page.isHidden('#boostChip'), true);
+  await host.page.evaluate(() => {
+    window.__templeDash.state.invuln = 999;
+  });
 
   // -------- Life 1 of guest: knocked down -> stops in place -> recovers --------
   const guestFirstHit = await guest.page.evaluate(() => {
@@ -396,6 +429,35 @@ try {
   assert.match(outRowText, /小满/);
   assert.match(outRowText, /7/);
   assert.match(outRowText, /♡♡/);
+
+  // Eliminated guest now spectates the still-running host; own s stays frozen.
+  await guest.page.waitForFunction(
+    () => window.__templeDash.arena.spectating && window.__templeDash.arena.spectateTargetName === '阿古',
+    undefined,
+    { timeout: 3_000 },
+  );
+  assert.equal(await guest.page.isVisible('#spectatorBar'), true);
+  assert.match(await guest.page.textContent('#arenaOut'), /正在观战 阿古/);
+  await guest.page.waitForTimeout(300);
+  const spectateCamera = await guest.page.evaluate(() => {
+    const td = window.__templeDash;
+    const target = td.arena.remotes.find((r) => r.id === td.arena.spectateTargetId);
+    return target
+      ? { dx: td.camera.position.x - target.x, dz: td.camera.position.z - target.z }
+      : null;
+  });
+  assert.ok(spectateCamera, 'guest has a remote runner to watch');
+  assert.ok(
+    Math.hypot(spectateCamera.dx, spectateCamera.dz) < 14,
+    'spectator camera trails the watched runner rather than the frozen one',
+  );
+  await guest.page.keyboard.press('ArrowLeft');
+  await guest.page.waitForTimeout(80);
+  assert.equal(
+    await guest.page.evaluate(() => window.__templeDash.arena.spectateTargetName),
+    '阿古',
+    'rotation stays on the only watchable player',
+  );
 
   const guestOutS = guestOut.s;
   await host.page.waitForTimeout(500);

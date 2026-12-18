@@ -13,8 +13,8 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23efb44c' stroke='%238a5a1d' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='15' fill='none' stroke='%23fff0c0' stroke-width='4'/%3E%3C/svg%3E"
     />
     <title>古庙狂奔 · Temple Dash</title>
-    <script type="module" crossorigin src="./assets/index-CyyTsBVW.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CRoqAAaJ.css">
+    <script type="module" crossorigin src="./assets/index-C8jxzgqH.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DYjctGp2.css">
   </head>
   <body>
     <div id="app">
@@ -48,6 +48,9 @@
               <div id="shieldChip" class="power-chip shield hidden">
                 <span class="chip-title">护盾</span><span id="shieldTime" class="chip-time">0.0s</span>
               </div>
+              <div id="boostChip" class="power-chip boost hidden">
+                <span class="chip-title">疾风无敌</span><span id="boostTime" class="chip-time">4.0s</span>
+              </div>
             </div>
           </div>
 
@@ -78,12 +81,21 @@
           </div>
           <div class="arena-me"><span>我的金币</span><b id="arenaMyCoins">0</b></div>
           <ol id="arenaRank" class="arena-rank"></ol>
-          <p class="arena-rule">每人 2 条命 · 命用完变观战<br />没有终点 · 金币多者领先</p>
+          <p class="arena-rule">每人 2 条命 · 出局可切换观战<br />没有终点 · 金币多者领先</p>
           <button id="arenaSideLeaveBtn" class="arena-leave" type="button">离开房间</button>
         </aside>
         <div id="arenaOut" class="arena-out hidden" role="status">
           <strong>你已出局</strong>
-          <span>两条命都用完了 · 观战中，等待其他同事</span>
+          <span id="arenaOutText">两条命都用完了 · 观战中，等待其他同事</span>
+        </div>
+
+        <div id="spectatorBar" class="spectator-bar hidden" role="status">
+          <button id="spectatePrevBtn" class="spectate-arrow" type="button" aria-label="观战上一位">‹</button>
+          <span class="spectator-label">
+            正在观战 <b id="spectateName">—</b>
+            <em>←/→ 或 Tab 切换</em>
+          </span>
+          <button id="spectateNextBtn" class="spectate-arrow" type="button" aria-label="观战下一位">›</button>
         </div>
 
         <div id="toast" class="toast"></div>
@@ -309,6 +321,6 @@
         </div>
       </section>
     </div>
-
+
   </body>
 </html>

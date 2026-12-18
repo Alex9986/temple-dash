@@ -155,12 +155,61 @@ export class Runner {
     this.shieldMesh.visible = false;
     this.root.add(this.shieldMesh);
 
+    // Speed-burst aura: warm rim glow plus a spinning ground ring.
+    this.boostMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1.08, 22, 14),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: { glowColor: { value: new THREE.Color(0xffa63a) } },
+        vertexShader: [
+          'varying vec3 vNormal;',
+          'varying vec3 vView;',
+          'void main() {',
+          '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+          '  vNormal = normalize(normalMatrix * normal);',
+          '  vView = normalize(-mv.xyz);',
+          '  gl_Position = projectionMatrix * mv;',
+          '}',
+        ].join('\n'),
+        fragmentShader: [
+          'uniform vec3 glowColor;',
+          'varying vec3 vNormal;',
+          'varying vec3 vView;',
+          'void main() {',
+          '  float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.6);',
+          '  gl_FragColor = vec4(glowColor, rim * 0.72 + 0.03);',
+          '}',
+        ].join('\n'),
+      }),
+    );
+    this.boostMesh.position.y = 1.15;
+    this.boostMesh.visible = false;
+    this.root.add(this.boostMesh);
+
+    this.boostRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.62, 0.055, 8, 22),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd06a,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.boostRing.rotation.x = Math.PI / 2;
+    this.boostRing.position.y = 0.12;
+    this.boostRing.visible = false;
+    this.root.add(this.boostRing);
+
     this.phase = 0;
     this.time = 0;
     this._slide = 0;
     this._lean = 0;
     this._air = 0;
     this._shield = false;
+    this._boost = false;
     this._ghost = false;
     this._colorSlots = { shirt, shirtDark, scarf: scarfMat };
     this._colorDefaults = {
@@ -220,6 +269,12 @@ export class Runner {
   setShield(on) {
     this._shield = on;
     this.shieldMesh.visible = on;
+  }
+
+  setBoost(on) {
+    this._boost = on;
+    this.boostMesh.visible = on;
+    this.boostRing.visible = on;
   }
 
   /**
@@ -282,6 +337,12 @@ export class Runner {
     if (this._shield) {
       const p = 1 + Math.sin(this.time * 6) * 0.035;
       this.shieldMesh.scale.setScalar(p);
+    }
+    if (this._boost) {
+      const p = 1 + Math.sin(this.time * 14) * 0.07;
+      this.boostMesh.scale.setScalar(p);
+      this.boostRing.rotation.z += dt * 5.5;
+      this.boostRing.scale.setScalar(1 + Math.sin(this.time * 11) * 0.12);
     }
 
     // idle breathing in the title screen

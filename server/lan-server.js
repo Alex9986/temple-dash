@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { BOOST_TIME } from '../src/config.js';
 
 export const MAX_PLAYERS = 8;
 export const PLAYER_LIVES = 2;
@@ -192,6 +193,7 @@ export async function startLanServer(options = {}) {
       y: p.y,
       sliding: p.sliding,
       alive: p.alive,
+      boost: p.boost,
     }));
     return {
       type: 'room',
@@ -247,6 +249,7 @@ export async function startLanServer(options = {}) {
       y: 0,
       sliding: false,
       alive: true,
+      boost: 0,
     };
     room.players.set(id, player);
     if (!room.hostId) room.hostId = id;
@@ -264,6 +267,7 @@ export async function startLanServer(options = {}) {
     player.lane = START_LANES[index % START_LANES.length];
     player.y = 0;
     player.sliding = false;
+    player.boost = 0;
   }
 
   function startRound(room) {
@@ -433,6 +437,9 @@ export async function startLanServer(options = {}) {
       if (Number.isFinite(msg.y)) player.y = Math.max(0, Math.min(6, msg.y));
       if (typeof msg.sliding === 'boolean') player.sliding = msg.sliding;
       if (typeof msg.alive === 'boolean') player.alive = msg.alive;
+      if (Number.isFinite(msg.boost)) {
+        player.boost = Math.round(Math.max(0, Math.min(BOOST_TIME, msg.boost)) * 100) / 100;
+      }
       // Lives only ever go down within a round, no matter what a client sends.
       if (Number.isFinite(msg.lives)) {
         player.lives = Math.min(player.lives, clampInt(msg.lives, 0, PLAYER_LIVES, player.lives));
@@ -501,6 +508,7 @@ export async function startLanServer(options = {}) {
         countdownMs,
         maxPlayers: MAX_PLAYERS,
         maxLives: PLAYER_LIVES,
+        boostSeconds: BOOST_TIME,
       });
     }
     serveStatic(req, res).catch((error) => {

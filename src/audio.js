@@ -168,6 +168,12 @@ export class AudioEngine {
     this.tone(700, 0.25, { type: 'triangle', gain: 0.1, slideTo: 200 });
   }
 
+  boost() {
+    this.tone(220, 0.55, { type: 'sawtooth', gain: 0.09, slideTo: 880 });
+    this.tone(440, 0.42, { type: 'triangle', gain: 0.1, slideTo: 1320, delay: 0.04 });
+    this.noise(0.5, { gain: 0.11, filter: 'bandpass', freq: 500, freqTo: 3200, q: 0.7 });
+  }
+
   start() {
     this.tone(392, 0.18, { type: 'triangle', gain: 0.12 });
     this.tone(523, 0.18, { type: 'triangle', gain: 0.12, delay: 0.11 });

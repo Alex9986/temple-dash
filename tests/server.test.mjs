@@ -77,6 +77,7 @@ test('LAN server runs an endless arena with individual progress, coins, two live
     assert.equal(info.maxLives, PLAYER_LIVES);
     assert.equal(info.maxLives, 2);
     assert.equal(info.countdownMs, 140);
+    assert.equal(info.boostSeconds, 4);
     assert.equal('roundMs' in info, false, 'there is no round-length/finish timer');
 
     const html = await (await fetch(`${httpBase}/`)).text();
@@ -137,8 +138,8 @@ test('LAN server runs an endless arena with individual progress, coins, two live
     assert.ok(racing.room.elapsedMs > 0 && racing.room.elapsedMs < 500);
 
     // Each client reports its OWN distance, coins and lives. They are not on a shared s.
-    host.send({ type: 'progress', coins: 5, distance: 42.5, lives: 2, eliminated: false, lane: -1, y: 1.2, sliding: false, alive: true });
-    guest.send({ type: 'progress', coins: 2, distance: 10.25, lives: 1, eliminated: false, lane: 1, y: 0, sliding: true, alive: false });
+    host.send({ type: 'progress', coins: 5, distance: 42.5, lives: 2, eliminated: false, lane: -1, y: 1.2, sliding: false, alive: true, boost: 3.2 });
+    guest.send({ type: 'progress', coins: 2, distance: 10.25, lives: 1, eliminated: false, lane: 1, y: 0, sliding: true, alive: false, boost: 0 });
     const live = await host.next(
       isRoom((r) => r.players.some((p) => p.id === hostWelcome.selfId && p.coins === 5) && r.players.some((p) => p.id === guestWelcome.selfId && p.coins === 2)),
     );
@@ -154,6 +155,8 @@ test('LAN server runs an endless arena with individual progress, coins, two live
     assert.equal(liveGuest.alive, false);
     assert.equal(liveGuest.sliding, true);
     assert.equal(liveGuest.lane, 1);
+    assert.equal(liveHost.boost, 3.2, 'speed-burst state is relayed to teammates');
+    assert.equal(liveGuest.boost, 0);
     assert.equal(live.room.maxLives, 2);
 
     // There is no clock finish line: waiting does not end the round.
@@ -223,7 +226,7 @@ test('LAN server runs an endless arena with individual progress, coins, two live
       [0, -1],
     );
     assert.ok(
-      rematch.room.players.every((p) => p.lives === 2 && p.coins === 0 && p.distance === 0 && !p.eliminated && p.alive),
+      rematch.room.players.every((p) => p.lives === 2 && p.coins === 0 && p.distance === 0 && !p.eliminated && p.alive && p.boost === 0),
     );
 
     host.close();

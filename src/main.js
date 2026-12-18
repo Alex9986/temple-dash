@@ -18,16 +18,19 @@ import {
   SLIDE_TIME,
   MAGNET_TIME,
   SHIELD_TIME,
+  BOOST_TIME,
   ARENA_LIVES,
   ARENA_DOWN_TIME,
   ARENA_RESPAWN_INVULN,
   speedAtDistance,
+  boostMultiplier,
   MAX_SPEED,
   clamp,
   damp,
   angleDelta,
 } from './config.js';
 import { LanClient, paletteFor, sanitizeRoomCode } from './online.js';
+import { spectateCandidates, nextSpectateId } from './arena.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -285,6 +288,7 @@ const G = {
   coins: 0,
   magnetT: 0,
   shieldT: 0,
+  boostT: 0,
   invuln: 0,
   nextEntity: 0,
   streak: 0,
@@ -334,6 +338,14 @@ const online = {
   lastCountdown: null,
   busy: false,
   lastRoomCode: '',
+  // Spectator mode for eliminated players. `targetId` is a player id from the
+  // current room snapshot; switching targets rebuilds the deterministic world
+  // around that runner's own distance.
+  spectate: {
+    active: false,
+    targetId: null,
+    lastAnnounced: '',
+  },
 };
 
 // DOM refs
@@ -351,8 +363,10 @@ const bestTopEl = $('bestTop');
 const titleBestEl = $('titleBest');
 const magnetChip = $('magnetChip');
 const shieldChip = $('shieldChip');
+const boostChip = $('boostChip');
 const magnetTimeEl = $('magnetTime');
 const shieldTimeEl = $('shieldTime');
+const boostTimeEl = $('boostTime');
 const toastEl = $('toast');
 const hintEl = $('hint');
 const muteBtn = $('muteBtn');
@@ -364,6 +378,11 @@ const arenaTimerEl = $('arenaTimer');
 const arenaMyCoinsEl = $('arenaMyCoins');
 const arenaRankEl = $('arenaRank');
 const arenaOutEl = $('arenaOut');
+const arenaOutTextEl = $('arenaOutText');
+const spectatorBarEl = $('spectatorBar');
+const spectateNameEl = $('spectateName');
+const spectatePrevBtn = $('spectatePrevBtn');
+const spectateNextBtn = $('spectateNextBtn');
 const arenaSideLeaveBtn = $('arenaSideLeaveBtn');
 const arenaCountdown = $('arenaCountdown');
 const arenaCountdownNum = $('arenaCountdownNum');
@@ -453,6 +472,7 @@ function updateBestLabels() {
 
 function showTitle() {
   mode = 'title';
+  clearSpectate();
   titleScreen.classList.remove('hidden');
   overScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
@@ -492,6 +512,7 @@ function resetRunState(seed = null, startLane = 0) {
   G.coins = 0;
   G.magnetT = 0;
   G.shieldT = 0;
+  G.boostT = 0;
   G.invuln = 0;
   G.nextEntity = 0;
   G.streak = 0;
@@ -515,8 +536,10 @@ function resetRunState(seed = null, startLane = 0) {
 
   runner.root.position.set(renderPos.x, 0, renderPos.z);
   runner.root.rotation.y = 0;
+  runner.root.visible = true;
   runner.setGhost(false);
   runner.setShield(false);
+  runner.setBoost(false);
 
   world.lanePointAt(7, startLane, v1);
   camLook.set(v1.x, v1.y + 1.35, v1.z);
@@ -533,6 +556,7 @@ function resetRunState(seed = null, startLane = 0) {
   shakeAmp = 0;
   magnetChip.classList.add('hidden');
   shieldChip.classList.add('hidden');
+  boostChip.classList.add('hidden');
   toastEl.classList.remove('show');
   hintEl.classList.remove('fade');
   updateBestLabels();
@@ -596,6 +620,108 @@ function showTitleNotice(message = '') {
 function fmtClock(totalSeconds) {
   const s = Math.max(0, Math.floor(totalSeconds));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// ---------------------------------------------------------- spectator mode
+
+function clearSpectate() {
+  online.spectate.active = false;
+  online.spectate.targetId = null;
+  online.spectate.lastAnnounced = '';
+  spectatorBarEl.classList.add('hidden');
+  runner.root.visible = true;
+}
+
+/** Rebuild the shared seeded world around a spectated runner's own distance. */
+function rebuildWorldAroundRunner(r) {
+  if (online.roundSeed === null || !r) return;
+  world.reset(online.roundSeed);
+  world.ensureAhead(r.distance, 200);
+  const index = world.sections.findIndex((sec) => r.distance < sec.endS);
+  G.secIndex = Math.max(0, index);
+  world.lanePointAt(r.distance, r.laneValue, remotePos);
+  r.runner.root.position.set(remotePos.x, r.y, remotePos.z);
+  r.heading = pathHeadingAt(r.distance, r.laneValue);
+  r.runner.root.rotation.y = -r.heading;
+  r.runner.root.visible = true;
+  camHeading = r.heading;
+}
+
+/** Camera/world view: the watched runner while spectating, else the local runner. */
+function spectatorView() {
+  if (!online.spectate.active || online.room?.status !== 'racing') return null;
+  const r = online.remotes.get(online.spectate.targetId);
+  if (!r || !r.connected || r.eliminated) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    s: r.distance,
+    lane: r.laneValue,
+    y: r.y,
+    x: r.runner.root.position.x,
+    z: r.runner.root.position.z,
+    heading: r.heading,
+    speed: speedAtDistance(r.distance) * boostMultiplier(r.boost),
+  };
+}
+
+function refreshSpectate(announce = false) {
+  const watching =
+    online.roundSeed !== null &&
+    online.room?.status === 'racing' &&
+    G.eliminated;
+  if (!watching) {
+    if (online.spectate.active) clearSpectate();
+    return;
+  }
+
+  const candidates = spectateCandidates(online.room, online.selfId);
+  runner.root.visible = false;
+  arenaOutEl.classList.remove('hidden');
+
+  if (candidates.length === 0) {
+    online.spectate.active = false;
+    online.spectate.targetId = null;
+    spectatorBarEl.classList.add('hidden');
+    arenaOutTextEl.textContent = '两条命都用完了 · 暂无其他玩家可观战';
+    return;
+  }
+
+  if (!candidates.some((p) => p.id === online.spectate.targetId)) {
+    online.spectate.targetId = candidates[0].id;
+    rebuildWorldAroundRunner(online.remotes.get(online.spectate.targetId));
+  }
+
+  const target = candidates.find((p) => p.id === online.spectate.targetId);
+  online.spectate.active = true;
+  spectateNameEl.textContent = target?.name || '—';
+  spectatePrevBtn.disabled = spectateNextBtn.disabled = candidates.length < 2;
+  spectatorBarEl.classList.remove('hidden');
+  arenaOutTextEl.textContent = `正在观战 ${target?.name || '玩家'} · ←/→ 或 Tab 切换`;
+  if (announce && target?.name && online.spectate.lastAnnounced !== target.name) {
+    online.spectate.lastAnnounced = target.name;
+    showToast(`已切换到观战：${target.name}`);
+  }
+}
+
+function cycleSpectate(step = 1) {
+  if (!online.spectate.active) return;
+  const nextId = nextSpectateId(
+    online.room,
+    online.selfId,
+    online.spectate.targetId,
+    step,
+  );
+  if (!nextId || nextId === online.spectate.targetId) return;
+  online.spectate.targetId = nextId;
+  rebuildWorldAroundRunner(online.remotes.get(nextId));
+  refreshSpectate(false);
+  const name = spectateNameEl.textContent;
+  if (name && name !== online.spectate.lastAnnounced) {
+    online.spectate.lastAnnounced = name;
+    showToast(`已切换到 ${name}`);
+  }
+  audio.lane();
 }
 
 function savedPlayerName() {
@@ -716,9 +842,11 @@ async function openOnlineLobby(options = {}) {
   online.lastCountdown = null;
   online.lastRoomCode = '';
   arenaElapsed = 0;
+  clearSpectate();
   clearRemoteRunners();
   runner.setColors(null);
   runner.setGhost(false);
+  runner.setBoost(false);
   document.body.classList.remove('arena-mode');
   pauseBtn.classList.remove('hidden');
   titleScreen.classList.add('hidden');
@@ -930,9 +1058,11 @@ function leaveOnline(options = {}) {
   online.busy = false;
   online.lastCountdown = null;
   online.lastRoomCode = options.keepRoomCode ? lastCode : '';
+  clearSpectate();
   clearRemoteRunners();
   runner.setColors(null);
   runner.setGhost(false);
+  runner.setBoost(false);
   lobbyScreen.classList.add('hidden');
   arenaResultScreen.classList.add('hidden');
   arenaCountdown.classList.add('hidden');
@@ -1023,11 +1153,19 @@ function collectPowerup(e) {
   if (e.power === 'magnet') {
     G.magnetT = MAGNET_TIME;
     showToast('磁铁 · 自动吸取金币');
+    audio.powerup();
+  } else if (e.power === 'boost') {
+    G.boostT = BOOST_TIME;
+    G.invuln = Math.max(G.invuln, BOOST_TIME);
+    runner.setBoost(true);
+    showToast('疾风无敌 · 4 秒加速且免疫机关');
+    audio.boost();
+    shake(0.18);
   } else {
     G.shieldT = SHIELD_TIME;
     showToast('护盾 · 可抵挡一次撞击');
+    audio.powerup();
   }
-  audio.powerup();
 }
 
 function lanesHit(lanes) {
@@ -1070,6 +1208,7 @@ function die(reason) {
     );
     updateHud();
     sendArenaProgress();
+    if (G.eliminated) refreshSpectate(true);
     return;
   }
   G.deathReason = reason;
@@ -1126,7 +1265,7 @@ function handleEntities() {
     }
     if (G.shieldT > 0) {
       G.shieldT = 0;
-      G.invuln = 1.2;
+      G.invuln = Math.max(G.invuln, 1.2);
       e.collected = true;
       e.mesh.visible = false;
       audio.shieldBreak();
@@ -1152,11 +1291,31 @@ function updateHud() {
   if (G.magnetT > 0) magnetTimeEl.textContent = G.magnetT.toFixed(1) + 's';
   shieldChip.classList.toggle('hidden', G.shieldT <= 0);
   if (G.shieldT > 0) shieldTimeEl.textContent = G.shieldT.toFixed(1) + 's';
+  boostChip.classList.toggle('hidden', G.boostT <= 0);
+  if (G.boostT > 0) boostTimeEl.textContent = G.boostT.toFixed(1) + 's';
+}
+
+/** Countdowns shared by solo and arena play, including the speed burst. */
+function tickTimers(dt) {
+  G.slideT = Math.max(0, G.slideT - dt);
+  G.magnetT = Math.max(0, G.magnetT - dt);
+  G.shieldT = Math.max(0, G.shieldT - dt);
+  G.boostT = Math.max(0, G.boostT - dt);
+  G.invuln = Math.max(0, G.invuln - dt);
+  if (G.boostT === 0) runner.setBoost(false);
+  if (G.streakT > 0) {
+    G.streakT -= dt;
+    if (G.streakT <= 0) G.streak = 0;
+  }
+}
+
+function currentSpeed() {
+  return speedAtDistance(G.s) * boostMultiplier(G.boostT);
 }
 
 function updatePlaying(dt) {
   world.ensureAhead(G.s, 190);
-  G.speed = speedAtDistance(G.s);
+  G.speed = currentSpeed();
   G.s += G.speed * dt;
 
   // move to the next section — corners steer the runner automatically
@@ -1189,14 +1348,7 @@ function updatePlaying(dt) {
   }
 
   // timers
-  G.slideT = Math.max(0, G.slideT - dt);
-  G.magnetT = Math.max(0, G.magnetT - dt);
-  G.shieldT = Math.max(0, G.shieldT - dt);
-  G.invuln = Math.max(0, G.invuln - dt);
-  if (G.streakT > 0) {
-    G.streakT -= dt;
-    if (G.streakT <= 0) G.streak = 0;
-  }
+  tickTimers(dt);
 
   handleEntities();
   if (mode !== 'playing') return;
@@ -1333,6 +1485,7 @@ function sendArenaProgress() {
     y: Number(G.y.toFixed(3)),
     sliding: G.slideT > 0 && G.grounded && G.alive,
     alive: G.alive,
+    boost: Number(G.boostT.toFixed(2)),
   });
 }
 
@@ -1342,6 +1495,7 @@ function prepareArenaRound(room) {
   online.lastProgressSent = 0;
   online.busy = false;
   arenaElapsed = 0;
+  clearSpectate();
   const me = room.players.find((p) => p.id === online.selfId);
   resetRunState(room.seed, me?.lane ?? 0);
   if (me) runner.setColors(paletteFor(me.color));
@@ -1395,6 +1549,7 @@ function beginArenaRound(room) {
 function finishArenaRound(room) {
   const first = mode !== 'results';
   mode = 'results';
+  clearSpectate();
   online.busy = false;
   arenaElapsed = getArenaElapsedSeconds();
   arenaCountdown.classList.add('hidden');
@@ -1433,6 +1588,7 @@ function handleIncomingRoom(room) {
     updateRemoteStates(room);
     if (mode !== 'playing') beginArenaRound(room);
     updateArenaHud(room);
+    refreshSpectate();
     return;
   }
 
@@ -1490,6 +1646,7 @@ function prepareRemoteRunners(room) {
       heading: 0,
       sliding: p.sliding,
       alive: p.alive,
+      boost: p.boost ?? 0,
       lives: p.lives,
       eliminated: p.eliminated,
       connected: p.connected,
@@ -1510,6 +1667,7 @@ function updateRemoteStates(room) {
     r.yTarget = p.y;
     r.sliding = p.sliding;
     r.alive = p.alive;
+    r.boost = p.boost ?? 0;
     r.lives = p.lives;
     r.eliminated = p.eliminated;
     r.connected = p.connected;
@@ -1547,15 +1705,23 @@ function updateRemoteRunners(dt, moving) {
     [0, []],
     [1, []],
   ]);
+  const watched = spectatorView();
+  const compareS = watched ? watched.s : G.s;
   for (const r of online.remotes.values()) {
-    if (Math.abs(r.distance - G.s) > 2.5) {
+    // Keep the spectated runner centred instead of applying the cosmetic
+    // neck-and-neck offset that is used for ordinary ghost teammates.
+    if (watched && r.id === watched.id) {
+      r.desiredOffset = 0;
+      continue;
+    }
+    if (Math.abs(r.distance - compareS) > 2.5) {
       r.desiredOffset = 0;
       continue;
     }
     const lane = Math.round(r.laneTarget);
     if (groups.has(lane)) groups.get(lane).push(r);
   }
-  const localLane = G.targetLane;
+  const localLane = watched ? Math.round(watched.lane) : G.targetLane;
   for (const [lane, arr] of groups) {
     arr.sort((a, b) => a.order - b.order);
     const n = arr.length;
@@ -1596,8 +1762,9 @@ function updateRemoteRunners(dt, moving) {
     const stunned = r.connected && !r.eliminated && !r.alive;
     r.runner.setGhost(!r.connected || stunned);
     r.runner.setShield(false);
+    r.runner.setBoost(r.boost > 0 && r.connected && !r.eliminated);
     r.runner.update(dt, {
-      speed: speedAtDistance(r.distance),
+      speed: speedAtDistance(r.distance) * boostMultiplier(r.boost),
       grounded: r.y <= 0.01,
       sliding: r.sliding && r.alive && r.connected,
       lean: r.laneTarget - r.laneValue,
@@ -1653,7 +1820,27 @@ function updateArenaCountdown(dt) {
 
 function updateArenaPlaying(dt) {
   arenaElapsed = getArenaElapsedSeconds();
-  G.speed = speedAtDistance(G.s);
+
+  // Eliminated players watch a still-running teammate. Their own s stays
+  // frozen; only the camera-side world is generated around the watched s.
+  const watched = spectatorView();
+  if (watched) {
+    world.ensureAhead(watched.s, 190);
+    tickTimers(dt);
+    const removed = world.cleanup(watched.s);
+    if (removed) G.secIndex = Math.max(0, G.secIndex - removed);
+    runner.root.visible = false;
+    updateHud();
+    const stamp = performance.now();
+    if (stamp - online.lastProgressSent >= 120) {
+      online.lastProgressSent = stamp;
+      sendArenaProgress();
+    }
+    return;
+  }
+  runner.root.visible = true;
+
+  G.speed = currentSpeed();
   world.ensureAhead(G.s, 190);
 
   // First hit: freeze this runner in place for a short recovery, then let
@@ -1687,29 +1874,15 @@ function updateArenaPlaying(dt) {
       }
     }
 
-    G.slideT = Math.max(0, G.slideT - dt);
-    G.magnetT = Math.max(0, G.magnetT - dt);
-    G.shieldT = Math.max(0, G.shieldT - dt);
-    G.invuln = Math.max(0, G.invuln - dt);
-    if (G.streakT > 0) {
-      G.streakT -= dt;
-      if (G.streakT <= 0) G.streak = 0;
-    }
-
+    tickTimers(dt);
     handleEntities();
     if (mode !== 'playing') return;
   } else {
-    // Stunned/eliminated runners do not advance their own distance, but
-    // power-up timers and streak decay should still elapse normally.
+    // Stunned runners do not advance their own distance, but power-up timers
+    // and streak decay should still elapse normally.
     G.slideT = 0;
     G.slideQueued = false;
-    G.magnetT = Math.max(0, G.magnetT - dt);
-    G.shieldT = Math.max(0, G.shieldT - dt);
-    G.invuln = Math.max(0, G.invuln - dt);
-    if (G.streakT > 0) {
-      G.streakT -= dt;
-      if (G.streakT <= 0) G.streak = 0;
-    }
+    tickTimers(dt);
   }
 
   let guard = 0;
@@ -1748,6 +1921,7 @@ function updateArenaPlaying(dt) {
     dead: !G.alive,
   });
   runner.setShield(G.alive && G.shieldT > 0);
+  runner.setBoost(G.alive && G.boostT > 0);
   updateHud();
 
   const stamp = performance.now();
@@ -1780,13 +1954,21 @@ function updateCamera(dt) {
   sunSprite.position.copy(camera.position).add(sunOffset);
   backdrop.position.set(camera.position.x, 0, camera.position.z);
 
-  // a warm pool of light from the nearest brazier follows the runner
+  const watched = spectatorView();
+  const viewX = watched ? watched.x : renderPos.x;
+  const viewZ = watched ? watched.z : renderPos.z;
+  const viewY = watched ? watched.y : G.y;
+  const viewS = watched ? watched.s : G.s;
+  const viewLane = watched ? watched.lane : G.laneValue;
+  const viewSpeed = watched ? watched.speed : G.speed;
+
+  // a warm pool of light from the nearest brazier follows the viewed runner
   let nearestTorch = Infinity;
   for (const s of world.sections) {
     for (const f of s.flames) {
       f.sprite.getWorldPosition(torchPos);
-      const dx = torchPos.x - renderPos.x;
-      const dz = torchPos.z - renderPos.z;
+      const dx = torchPos.x - viewX;
+      const dz = torchPos.z - viewZ;
       const d2 = dx * dx + dz * dz;
       if (d2 < nearestTorch) {
         nearestTorch = d2;
@@ -1812,25 +1994,24 @@ function updateCamera(dt) {
 
   if (mode === 'paused' || mode === 'gameover' || mode === 'results') return;
 
-  const sec = world.sections[G.secIndex];
-  if (!sec) return;
+  if (!world.sectionAt(viewS)) return;
 
   camHeading +=
-    angleDelta(camHeading, pathHeadingAt(G.s, G.laneValue)) *
+    angleDelta(camHeading, pathHeadingAt(viewS, viewLane)) *
     (1 - Math.exp(-dt * 8.5));
   const fx = Math.sin(camHeading);
   const fz = -Math.cos(camHeading);
 
-  desiredCam.set(renderPos.x - fx * 8.8, 4.15 + G.y * 0.36, renderPos.z - fz * 8.8);
+  desiredCam.set(viewX - fx * 8.8, 4.15 + viewY * 0.36, viewZ - fz * 8.8);
   camera.position.lerp(desiredCam, 1 - Math.exp(-dt * 10));
 
-  world.lanePointAt(G.s + 7, G.laneValue, v1);
+  world.lanePointAt(viewS + 7, viewLane, v1);
   v1.y += 1.35;
   camLook.lerp(v1, 1 - Math.exp(-dt * 10));
   camera.lookAt(camLook);
 
   const targetFov =
-    baseFov() + 7 * clamp((G.speed - START_SPEED) / (MAX_SPEED - START_SPEED), 0, 1);
+    baseFov() + 7 * clamp((viewSpeed - START_SPEED) / (MAX_SPEED - START_SPEED), 0, 1);
   camera.fov = damp(camera.fov, targetFov, 3, dt);
   camera.updateProjectionMatrix();
 
@@ -1843,9 +2024,9 @@ function updateCamera(dt) {
     if (shakeT <= 0) shakeAmp = 0;
   }
 
-  // the key light and its shadow frustum follow the runner
-  sunLight.position.set(renderPos.x + 16, 24, renderPos.z + 10);
-  sunLight.target.position.set(renderPos.x, 0, renderPos.z);
+  // the key light and its shadow frustum follow the viewed runner
+  sunLight.position.set(viewX + 16, 24, viewZ + 10);
+  sunLight.target.position.set(viewX, 0, viewZ);
   sunLight.target.updateMatrixWorld();
 }
 
@@ -1909,6 +2090,19 @@ window.addEventListener('keydown', (e) => {
   }
   if (mode === 'countdown') return;
 
+  if (mode === 'playing' && online.spectate.active) {
+    if (code === 'ArrowLeft' || code === 'KeyA' || code === 'KeyQ' || (code === 'Tab' && e.shiftKey)) {
+      e.preventDefault();
+      cycleSpectate(-1);
+      return;
+    }
+    if (code === 'ArrowRight' || code === 'KeyD' || code === 'KeyE' || code === 'Tab') {
+      e.preventDefault();
+      cycleSpectate(1);
+      return;
+    }
+  }
+
   if (mode === 'title') {
     if (code === 'Enter' || code === 'Space') {
       e.preventDefault();
@@ -1971,6 +2165,10 @@ canvas.addEventListener('pointerup', (e) => {
   const dy = e.clientY - pointerStart.y;
   pointerStart = null;
   if (Math.max(Math.abs(dx), Math.abs(dy)) < 22) return;
+  if (online.spectate.active) {
+    if (Math.abs(dx) > Math.abs(dy)) cycleSpectate(dx > 0 ? 1 : -1);
+    return;
+  }
   if (Math.abs(dx) > Math.abs(dy)) doSwipe(dx > 0 ? 'right' : 'left');
   else doSwipe(dy > 0 ? 'down' : 'up');
 });
@@ -2028,6 +2226,14 @@ $('arenaLeaveBtn').addEventListener('click', () => leaveOnline());
 arenaSideLeaveBtn.addEventListener('click', (e) => {
   e.currentTarget.blur();
   leaveOnline();
+});
+spectatePrevBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  cycleSpectate(-1);
+});
+spectateNextBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  cycleSpectate(1);
 });
 copyInviteBtn.addEventListener('click', async (e) => {
   e.currentTarget.blur();
@@ -2169,6 +2375,10 @@ window.__templeDash = {
   knockdown(reason = 'low') {
     die(reason);
   },
+  /** Debug/test hook: grant the invincible speed burst without hunting a pickup. */
+  giveBoost() {
+    collectPowerup({ kind: 'powerup', power: 'boost', collected: false, mesh: { visible: true } });
+  },
   get arena() {
     const room = online.room;
     return {
@@ -2181,6 +2391,11 @@ window.__templeDash = {
       downT: G.downT,
       lives: G.lives,
       eliminated: G.eliminated,
+      boostT: G.boostT,
+      invuln: G.invuln,
+      spectating: online.spectate.active,
+      spectateTargetId: online.spectate.targetId,
+      spectateTargetName: spectateNameEl.textContent,
       localShirt: `#${runner._colorSlots.shirt.color.getHexString()}`,
       room: room
         ? {
@@ -2208,6 +2423,8 @@ window.__templeDash = {
         lives: r.lives,
         eliminated: r.eliminated,
         connected: r.connected,
+        boost: r.boost,
+        boosting: r.runner._boost,
         ghost: r.runner._ghost,
         shirt: `#${r.runner._colorSlots.shirt.color.getHexString()}`,
         x: r.runner.root.position.x,

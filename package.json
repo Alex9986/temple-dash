@@ -9,7 +9,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "lan": "npm run build && node server/index.js",
     "serve:lan": "node server/index.js",
-    "test": "node --test tests/rng.test.mjs tests/arena.test.mjs tests/server.test.mjs",
+    "test": "node --test tests/rng.test.mjs tests/arena.test.mjs tests/bump.test.mjs tests/mechanics.test.mjs tests/server.test.mjs",
     "test:e2e": "npm run build && node tests/multiplayer.e2e.mjs"
   },
   "dependencies": {

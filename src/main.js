@@ -19,7 +19,15 @@ import {
   MAGNET_TIME,
   SHIELD_TIME,
   BOOST_TIME,
+  DOUBLE_TIME,
+  JUMP2_TIME,
+  SLOWMO_TIME,
+  SLOWMO_FACTOR,
+  NEAR_MISS_WINDOW,
+  NEAR_MISS_COINS,
+  CRUMBLE_DELAY,
   ARENA_LIVES,
+  ARENA_LIFE_OPTIONS,
   ARENA_DOWN_TIME,
   ARENA_RESPAWN_INVULN,
   speedAtDistance,
@@ -31,6 +39,8 @@ import {
 } from './config.js';
 import { LanClient, paletteFor, sanitizeRoomCode } from './online.js';
 import { spectateCandidates, nextSpectateId } from './arena.js';
+import { bumpDecision, BUMP_SLOW_FACTOR } from './bump.js';
+import { THEMES, themeAtDistance, isNearMiss, LINK_COOLDOWNS } from './mechanics.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -158,7 +168,8 @@ backdrop.add(makeRidge(245, 38, '#241c33', 37));
 
 // ------------------------------------------------------------------- lights
 
-scene.add(new THREE.HemisphereLight(0xffd7b0, 0x1c2b25, 1.05));
+const hemiLight = new THREE.HemisphereLight(0xffd7b0, 0x1c2b25, 1.05);
+scene.add(hemiLight);
 
 const sunLight = new THREE.DirectionalLight(0xffb56e, 2.6);
 sunLight.castShadow = true;
@@ -289,7 +300,15 @@ const G = {
   magnetT: 0,
   shieldT: 0,
   boostT: 0,
+  doubleT: 0,
+  jump2T: 0,
+  airJumpUsed: false,
+  slowT: 0,
   invuln: 0,
+  nearMisses: 0,
+  nearMissStreak: 0,
+  lastNearMissToast: 0,
+  zoneIndex: 0,
   nextEntity: 0,
   streak: 0,
   streakT: 0,
@@ -303,6 +322,9 @@ const G = {
   downT: 0,
   lives: ARENA_LIVES,
   eliminated: false,
+  bumpT: 0,
+  bumpToLane: 0,
+  bumpSlowT: 0,
 };
 
 let mode = 'title';
@@ -338,6 +360,14 @@ const online = {
   lastCountdown: null,
   busy: false,
   lastRoomCode: '',
+  lastEventId: 0,
+  lastEventSentAt: 0,
+  lastLinkAt: 0,
+  lastLinkEffectAt: 0,
+  lastZoneEvent: -1,
+  bumpCooldowns: new Map(),
+  linkCooldownKind: null,
+  linkCooldownUntil: 0,
   // Spectator mode for eliminated players. `targetId` is a player id from the
   // current room snapshot; switching targets rebuilds the deterministic world
   // around that runner's own distance.
@@ -364,9 +394,16 @@ const titleBestEl = $('titleBest');
 const magnetChip = $('magnetChip');
 const shieldChip = $('shieldChip');
 const boostChip = $('boostChip');
+const doubleChip = $('doubleChip');
+const jump2Chip = $('jump2Chip');
+const slowmoChip = $('slowmoChip');
 const magnetTimeEl = $('magnetTime');
 const shieldTimeEl = $('shieldTime');
 const boostTimeEl = $('boostTime');
+const doubleTimeEl = $('doubleTime');
+const jump2TimeEl = $('jump2Time');
+const slowmoTimeEl = $('slowmoTime');
+const zoneLabelEl = $('zoneLabel');
 const toastEl = $('toast');
 const hintEl = $('hint');
 const muteBtn = $('muteBtn');
@@ -377,6 +414,9 @@ const arenaPanel = $('arenaPanel');
 const arenaTimerEl = $('arenaTimer');
 const arenaMyCoinsEl = $('arenaMyCoins');
 const arenaRankEl = $('arenaRank');
+const arenaEventsEl = $('arenaEvents');
+const arenaLinkBtn = $('arenaLinkBtn');
+const arenaRescueBtn = $('arenaRescueBtn');
 const arenaOutEl = $('arenaOut');
 const arenaOutTextEl = $('arenaOutText');
 const spectatorBarEl = $('spectatorBar');
@@ -404,6 +444,8 @@ const lobbyPlayersEl = $('lobbyPlayers');
 const lobbyRoomCodeEl = $('lobbyRoomCode');
 const lobbyPlayerCountEl = $('lobbyPlayerCount');
 const lobbyRoundText = $('lobbyRoundText');
+const lobbyLivesOptions = $('lobbyLivesOptions');
+const arenaRuleLivesEl = $('arenaRuleLives');
 const inviteLinkInput = $('inviteLink');
 const copyInviteBtn = $('copyInviteBtn');
 const arenaResultScreen = $('arenaResultScreen');
@@ -420,6 +462,7 @@ const REASONS = {
   high: '撞上了垂下的石梁',
   block: '撞上了断柱石像',
   swing: '被摆锤砸中了',
+  crumble: '踩塌了石板',
   unknown: '旅程在此中断',
 };
 
@@ -488,11 +531,87 @@ function showTitle() {
   clearRemoteRunners();
   runner.setColors(null);
   runner.setGhost(false);
+  audio.setMusicMode('title');
+  audio.setMusicSpeed(START_SPEED);
 }
 
 function updateMuteUi() {
   muteBtn.classList.toggle('muted', audio.muted);
   muteBtn.setAttribute('aria-label', audio.muted ? '开启声音' : '关闭声音');
+}
+
+// ---------------------------------------------------------------- theme zones
+
+const skyCache = new Map([['dusk', skyTex]]);
+const themeA = new THREE.Color();
+const themeB = new THREE.Color();
+const themeC = new THREE.Color();
+const baseLeafColors = [
+  world.mats.leafA.color.clone(),
+  world.mats.leafB.color.clone(),
+  world.mats.leafC.color.clone(),
+];
+const baseGrassColor = world.mats.grass.color.clone();
+sky.userData.theme = 'dusk';
+
+/** Smoothly blend lighting, fog, sky and world tints across distance zones. */
+function applyTheme(viewS) {
+  const t = themeAtDistance(viewS);
+  const a = THEMES[t.index];
+  const b = THEMES[t.nextIndex];
+  const mix = (key) => themeA.set(a[key]).lerp(themeB.set(b[key]), t.blend);
+  const lerp = (key) => a[key] + (b[key] - a[key]) * t.blend;
+
+  scene.fog.color.copy(mix('fog'));
+  scene.fog.density = lerp('fogDensity');
+  scene.background.copy(mix('bg'));
+  sunLight.color.copy(mix('sun'));
+  sunLight.intensity = lerp('sunIntensity');
+  hemiLight.color.copy(mix('hemiSky'));
+  hemiLight.groundColor.copy(mix('hemiGround'));
+  hemiLight.intensity = lerp('hemiIntensity');
+  rimLight.color.copy(mix('rim'));
+  rimLight.intensity = lerp('rimIntensity');
+  torchLight.color.copy(mix('torch'));
+  sunMat.color.copy(mix('sun'));
+  fireflies.material.color.copy(mix('firefly'));
+
+  world.mats.floor.color.copy(mix('floorTint'));
+  world.mats.ground.color.copy(mix('groundTint'));
+  const leafTint = mix('leafTint');
+  world.mats.leafA.color.copy(baseLeafColors[0]).multiply(leafTint);
+  world.mats.leafB.color.copy(baseLeafColors[1]).multiply(leafTint);
+  world.mats.leafC.color.copy(baseLeafColors[2]).multiply(leafTint);
+  world.mats.grass.color.copy(baseGrassColor).multiply(leafTint);
+  backdrop.children.forEach((ridge, i) => {
+    ridge.material.color.copy(themeA.set(a.ridge[i]).lerp(themeC.set(b.ridge[i]), t.blend));
+  });
+
+  if (sky.userData.theme !== a.id) {
+    if (!skyCache.has(a.sky)) skyCache.set(a.sky, makeSkyTexture(a.sky));
+    sky.material.map = skyCache.get(a.sky);
+    sky.material.needsUpdate = true;
+    sky.userData.theme = a.id;
+  }
+  return t;
+}
+
+function checkZone(viewS) {
+  const t = themeAtDistance(viewS);
+  if (t.index === G.zoneIndex) return;
+  G.zoneIndex = t.index;
+  zoneLabelEl.textContent = t.name;
+  showToast(`进入 ${t.name}`);
+  audio.powerup();
+  if (online.roundSeed !== null) sendArenaEvent('zone', t.name);
+}
+
+function sendArenaEvent(kind, detail = '') {
+  if (!online.client || !online.room || online.room.status !== 'racing') return;
+  const now = performance.now();
+  if (now - online.lastEventSentAt < 750) return;
+  online.lastEventSentAt = now;
+  online.client.sendEvent(kind, detail);
 }
 
 // ------------------------------------------------------------------ run setup
@@ -513,7 +632,15 @@ function resetRunState(seed = null, startLane = 0) {
   G.magnetT = 0;
   G.shieldT = 0;
   G.boostT = 0;
+  G.doubleT = 0;
+  G.jump2T = 0;
+  G.airJumpUsed = false;
+  G.slowT = 0;
   G.invuln = 0;
+  G.nearMisses = 0;
+  G.nearMissStreak = 0;
+  G.lastNearMissToast = 0;
+  G.zoneIndex = 0;
   G.nextEntity = 0;
   G.streak = 0;
   G.streakT = 0;
@@ -527,6 +654,10 @@ function resetRunState(seed = null, startLane = 0) {
   G.downT = 0;
   G.lives = ARENA_LIVES;
   G.eliminated = false;
+  G.bumpT = 0;
+  G.bumpToLane = 0;
+  G.bumpSlowT = 0;
+  online.bumpCooldowns.clear();
 
   world.ensureAhead(0, 200);
   world.lanePointAt(0, startLane, pathPos);
@@ -557,6 +688,11 @@ function resetRunState(seed = null, startLane = 0) {
   magnetChip.classList.add('hidden');
   shieldChip.classList.add('hidden');
   boostChip.classList.add('hidden');
+  doubleChip.classList.add('hidden');
+  jump2Chip.classList.add('hidden');
+  slowmoChip.classList.add('hidden');
+  zoneLabelEl.textContent = THEMES[0].name;
+  applyTheme(0);
   toastEl.classList.remove('show');
   hintEl.classList.remove('fade');
   updateBestLabels();
@@ -580,6 +716,8 @@ function startRun() {
   hintEl.classList.remove('hidden', 'fade');
   hintTimer = setTimeout(() => hintEl.classList.add('fade'), 7000);
   audio.start();
+  audio.setMusicMode('play');
+  audio.setMusicSpeed(START_SPEED);
 }
 
 function home() {
@@ -598,6 +736,7 @@ function endRunToOver() {
   newBestEl.classList.toggle('hidden', !G.isNewBest);
   overScreen.classList.remove('hidden');
   updateBestLabels();
+  audio.setMusicMode('results');
   audio.gameover();
   if (G.isNewBest) {
     setTimeout(() => {
@@ -683,7 +822,7 @@ function refreshSpectate(announce = false) {
     online.spectate.active = false;
     online.spectate.targetId = null;
     spectatorBarEl.classList.add('hidden');
-    arenaOutTextEl.textContent = '两条命都用完了 · 暂无其他玩家可观战';
+    arenaOutTextEl.textContent = '生命用完了 · 暂无其他玩家可观战';
     return;
   }
 
@@ -746,6 +885,17 @@ function inviteBase() {
   return local ? online.lanUrls[0] || window.location.origin : window.location.origin;
 }
 
+function renderLivesOptions(room) {
+  const isHost = room.hostId === online.selfId;
+  const maxLives = room.maxLives ?? ARENA_LIVES;
+  for (const btn of lobbyLivesOptions.querySelectorAll('button[data-lives]')) {
+    const value = Number(btn.dataset.lives);
+    btn.classList.toggle('is-active', value === maxLives);
+    btn.disabled = !isHost || online.busy;
+    btn.setAttribute('aria-pressed', String(value === maxLives));
+  }
+}
+
 function refreshLobbyControls() {
   const client = online.client;
   const connected = !!client?.connected;
@@ -769,6 +919,7 @@ function refreshLobbyControls() {
     startArenaBtn.disabled = busy || !connected || readyCount < 2;
     startArenaBtn.title = readyCount < 2 ? '至少需要 2 位同事才能开始' : '';
     copyInviteBtn.disabled = busy;
+    renderLivesOptions(room);
   }
 
   if (room && mode === 'results') {
@@ -841,8 +992,13 @@ async function openOnlineLobby(options = {}) {
   online.busy = true;
   online.lastCountdown = null;
   online.lastRoomCode = '';
+  online.lastEventId = 0;
+  online.lastLinkEffectAt = 0;
+  online.linkCooldownUntil = 0;
+  arenaEventsEl.replaceChildren();
   arenaElapsed = 0;
   clearSpectate();
+  audio.setMusicMode('title');
   clearRemoteRunners();
   runner.setColors(null);
   runner.setGhost(false);
@@ -883,6 +1039,9 @@ async function openOnlineLobby(options = {}) {
   client.onRoom = (room) => {
     if (online.client === client) handleIncomingRoom(room);
   };
+  client.onEvent = (event) => {
+    if (online.client === client) handleArenaEvent(event);
+  };
   client.onError = (error) => {
     if (online.client === client) handleServerError(error);
   };
@@ -919,6 +1078,7 @@ function renderLobby(room) {
   lobbyRoom.classList.remove('hidden');
   lobbyRoomCodeEl.textContent = room.code;
   lobbyRoundText.textContent = `无终点 · ${room.maxLives ?? ARENA_LIVES} 条命`;
+  renderLivesOptions(room);
   lobbyPlayerCountEl.textContent = String(room.players.length);
   inviteLinkInput.value = `${inviteBase()}/?room=${encodeURIComponent(room.code)}`;
 
@@ -1025,6 +1185,27 @@ function requestRematch() {
   client.rematch();
 }
 
+function requestLink(kind) {
+  const room = online.room;
+  const client = online.client;
+  if (!room || !client || !client.connected || online.busy || room.status !== 'racing') return;
+  if (!(kind in LINK_COOLDOWNS)) return;
+  audio.ensure();
+  online.linkCooldownKind = kind;
+  online.linkCooldownUntil = Date.now() + LINK_COOLDOWNS[kind];
+  client.sendLink(kind);
+  updateArenaHud(room);
+}
+
+function requestSetLives(value) {
+  const room = online.room;
+  const client = online.client;
+  if (!room || !client?.connected || mode !== 'lobby' || online.busy) return;
+  if (room.hostId !== online.selfId) return;
+  if (!ARENA_LIFE_OPTIONS.includes(value) || value === room.maxLives) return;
+  client.setLives(value);
+}
+
 function handleServerError(error) {
   online.busy = false;
   const message = error?.message || '操作没有成功，请重试';
@@ -1058,6 +1239,10 @@ function leaveOnline(options = {}) {
   online.busy = false;
   online.lastCountdown = null;
   online.lastRoomCode = options.keepRoomCode ? lastCode : '';
+  online.lastEventId = 0;
+  online.lastLinkEffectAt = 0;
+  online.linkCooldownUntil = 0;
+  arenaEventsEl.replaceChildren();
   clearSpectate();
   clearRemoteRunners();
   runner.setColors(null);
@@ -1112,6 +1297,8 @@ function doSwipe(dir) {
     // Inside the corner pad a lane keeps following its own arc; lane changes
     // resume once the bend is behind us.
     if (inCornerZone(G.s)) return;
+    // A deliberate lane change breaks out of a teammate's shove.
+    if (G.bumpT > 0) G.bumpT = 0;
     const next = clamp(G.targetLane + (dir === 'right' ? 1 : -1), -1, 1);
     if (next !== G.targetLane) {
       G.targetLane = next;
@@ -1121,9 +1308,20 @@ function doSwipe(dir) {
   }
 
   if (dir === 'up') {
-    if (!G.grounded) return;
+    if (!G.grounded) {
+      if (G.jump2T > 0 && !G.airJumpUsed) {
+        G.airJumpUsed = true;
+        G.vy = JUMP_VELOCITY * 0.92;
+        G.slideT = 0;
+        G.slideQueued = false;
+        audio.jump();
+        showToast('二段跳！');
+      }
+      return;
+    }
     G.vy = JUMP_VELOCITY;
     G.grounded = false;
+    G.airJumpUsed = false;
     G.slideT = 0;
     G.slideQueued = false;
     audio.jump();
@@ -1141,7 +1339,7 @@ function doSwipe(dir) {
 function collectCoin(e) {
   e.collected = true;
   e.mesh.visible = false;
-  G.coins++;
+  G.coins += G.doubleT > 0 ? 2 : 1;
   G.streak++;
   G.streakT = 1.1;
   audio.coin(G.streak);
@@ -1158,14 +1356,29 @@ function collectPowerup(e) {
     G.boostT = BOOST_TIME;
     G.invuln = Math.max(G.invuln, BOOST_TIME);
     runner.setBoost(true);
+    audio.setMusicMode('boost');
     showToast('疾风无敌 · 4 秒加速且免疫机关');
     audio.boost();
     shake(0.18);
+  } else if (e.power === 'double') {
+    G.doubleT = DOUBLE_TIME;
+    showToast('金币 ×2 · 10 秒内金币翻倍');
+    audio.powerup();
+  } else if (e.power === 'jump2') {
+    G.jump2T = JUMP2_TIME;
+    G.airJumpUsed = false;
+    showToast('二段跳 · 空中可再跳一次');
+    audio.powerup();
+  } else if (e.power === 'slowmo') {
+    G.slowT = SLOWMO_TIME;
+    showToast('子弹时间 · 2.5 秒减速慢行');
+    audio.powerup();
   } else {
     G.shieldT = SHIELD_TIME;
     showToast('护盾 · 可抵挡一次撞击');
     audio.powerup();
   }
+  if (online.roundSeed !== null) sendArenaEvent(e.power);
 }
 
 function lanesHit(lanes) {
@@ -1203,8 +1416,8 @@ function die(reason) {
     shake(0.55);
     showToast(
       G.eliminated
-        ? `${REASONS[reason] || REASONS.unknown} · 两条命都用完了`
-        : `${REASONS[reason] || REASONS.unknown} · 还剩 1 条命`,
+        ? `${REASONS[reason] || REASONS.unknown} · 生命用完了`
+        : `${REASONS[reason] || REASONS.unknown} · 还剩 ${G.lives} 条命`,
     );
     updateHud();
     sendArenaProgress();
@@ -1226,6 +1439,41 @@ function die(reason) {
   shake(0.55);
 }
 
+function applyObstacleHit(e, reason) {
+  if (G.invuln > 0) {
+    e.collected = true;
+    e.mesh.visible = false;
+    return false;
+  }
+  if (G.shieldT > 0) {
+    G.shieldT = 0;
+    G.invuln = Math.max(G.invuln, 1.2);
+    e.collected = true;
+    e.mesh.visible = false;
+    audio.shieldBreak();
+    shake(0.35);
+    showToast('护盾抵挡了撞击！');
+    runner.setShield(false);
+    return false;
+  }
+  G.nearMissStreak = 0;
+  die(reason);
+  return true;
+}
+
+function awardNearMiss(hazardClock) {
+  G.nearMisses++;
+  G.nearMissStreak++;
+  G.coins += G.doubleT > 0 ? NEAR_MISS_COINS * 2 : NEAR_MISS_COINS;
+  audio.nearMiss();
+  const now = performance.now();
+  if (G.nearMissStreak >= 3 || now - G.lastNearMissToast > 900) {
+    G.lastNearMissToast = now;
+    showToast(`擦身而过 · +${G.doubleT > 0 ? NEAR_MISS_COINS * 2 : NEAR_MISS_COINS} 金币`);
+  }
+  if (G.nearMissStreak === 3) sendArenaEvent('nearMiss');
+}
+
 function handleEntities() {
   const hazardClock = online.roundSeed === null ? time : arenaElapsed;
   const ents = world.entities;
@@ -1242,6 +1490,8 @@ function handleEntities() {
       if (Math.abs(G.targetLane - e.lane) < 0.72) collectPowerup(e);
       continue;
     }
+    // Crumbling slabs run their own timed collapse check.
+    if (e.type === 'crumble') continue;
 
     // obstacle
     let hit = false;
@@ -1256,26 +1506,47 @@ function handleEntities() {
       else hit = true;
     }
 
-    if (!hit) continue;
+    if (!hit) {
+      if (G.invuln <= 0 && G.shieldT <= 0 && Math.abs(e.s - G.s) <= NEAR_MISS_WINDOW) {
+        if (isNearMiss(e, { targetLane: G.targetLane, y: G.y, slideT: G.slideT, hazardClock, hit })) {
+          awardNearMiss(hazardClock);
+        }
+      }
+      continue;
+    }
 
-    if (G.invuln > 0) {
+    if (applyObstacleHit(e, e.type)) return;
+  }
+}
+
+/** Timed collapse for fragile stone slabs; jumping or switching lane escapes. */
+function updateCrumble(hazardClock) {
+  if (!G.alive || G.eliminated) return;
+  for (const e of world.entities) {
+    if (e.collected || e.type !== 'crumble') continue;
+    if (e.endS < G.s - 2) {
       e.collected = true;
-      e.mesh.visible = false;
       continue;
     }
-    if (G.shieldT > 0) {
-      G.shieldT = 0;
-      G.invuln = Math.max(G.invuln, 1.2);
+    if (e.s > G.s + 6) continue;
+    const onTile = G.s >= e.s - 0.2 && G.s <= e.endS && lanesHit(e.lanes) && G.y < 0.35;
+    if (!e.triggered && onTile) {
+      e.triggered = true;
+      e.triggerAt = hazardClock;
+      audio.crumble();
+    }
+    if (!e.triggered) continue;
+    const p = clamp((hazardClock - e.triggerAt) / CRUMBLE_DELAY, 0, 1);
+    for (const slab of e.crumbleSlabs || []) {
+      slab.mesh.position.y = 0.09 - p * p * 1.6;
+      slab.mesh.rotation.z = p * (slab.lane % 2 ? 0.1 : -0.1);
+      slab.crack.visible = true;
+    }
+    if (p >= 1) {
       e.collected = true;
       e.mesh.visible = false;
-      audio.shieldBreak();
-      shake(0.35);
-      showToast('护盾抵挡了撞击！');
-      runner.setShield(false);
-      continue;
+      if (onTile && applyObstacleHit(e, 'crumble')) return;
     }
-    die(e.type);
-    return;
   }
 }
 
@@ -1284,7 +1555,8 @@ function updateHud() {
   scoreLabelEl.textContent = online.roundSeed === null ? '分数 · SCORE' : '金币 · COINS';
   distanceEl.textContent = fmt(G.s);
   coinCountEl.textContent = G.coins;
-  livesHeartsEl.textContent = heartsFor(G.lives);
+  const maxLives = online.roundSeed !== null ? online.room?.maxLives ?? ARENA_LIVES : ARENA_LIVES;
+  livesHeartsEl.textContent = heartsFor(G.lives, maxLives);
   livesHeartsEl.setAttribute('aria-label', `剩余 ${G.lives} 条命`);
 
   magnetChip.classList.toggle('hidden', G.magnetT <= 0);
@@ -1293,6 +1565,12 @@ function updateHud() {
   if (G.shieldT > 0) shieldTimeEl.textContent = G.shieldT.toFixed(1) + 's';
   boostChip.classList.toggle('hidden', G.boostT <= 0);
   if (G.boostT > 0) boostTimeEl.textContent = G.boostT.toFixed(1) + 's';
+  doubleChip.classList.toggle('hidden', G.doubleT <= 0);
+  if (G.doubleT > 0) doubleTimeEl.textContent = G.doubleT.toFixed(1) + 's';
+  jump2Chip.classList.toggle('hidden', G.jump2T <= 0);
+  if (G.jump2T > 0) jump2TimeEl.textContent = G.jump2T.toFixed(1) + 's';
+  slowmoChip.classList.toggle('hidden', G.slowT <= 0);
+  if (G.slowT > 0) slowmoTimeEl.textContent = G.slowT.toFixed(1) + 's';
 }
 
 /** Countdowns shared by solo and arena play, including the speed burst. */
@@ -1301,8 +1579,12 @@ function tickTimers(dt) {
   G.magnetT = Math.max(0, G.magnetT - dt);
   G.shieldT = Math.max(0, G.shieldT - dt);
   G.boostT = Math.max(0, G.boostT - dt);
+  G.doubleT = Math.max(0, G.doubleT - dt);
+  G.jump2T = Math.max(0, G.jump2T - dt);
+  G.slowT = Math.max(0, G.slowT - dt);
   G.invuln = Math.max(0, G.invuln - dt);
   if (G.boostT === 0) runner.setBoost(false);
+  if (G.grounded) G.airJumpUsed = false;
   if (G.streakT > 0) {
     G.streakT -= dt;
     if (G.streakT <= 0) G.streak = 0;
@@ -1310,7 +1592,58 @@ function tickTimers(dt) {
 }
 
 function currentSpeed() {
-  return speedAtDistance(G.s) * boostMultiplier(G.boostT);
+  return (
+    speedAtDistance(G.s) *
+    boostMultiplier(G.boostT) *
+    (G.slowT > 0 ? SLOWMO_FACTOR : 1) *
+    (G.bumpSlowT > 0 ? BUMP_SLOW_FACTOR : 1)
+  );
+}
+
+/**
+ * Shoulder bumps: a contact shoves the local runner into a neighbouring lane
+ * and slows them briefly. It never deducts a life directly — the new lane is
+ * applied BEFORE handleEntities(), so a shove into a hazard resolves through
+ * the normal deterministic obstacle collision path.
+ */
+function applyBumpInteraction(dt) {
+  G.bumpT = Math.max(0, G.bumpT - dt);
+  G.bumpSlowT = Math.max(0, G.bumpSlowT - dt);
+  if (G.bumpT > 0) G.targetLane = G.bumpToLane;
+
+  const immune = G.invuln > 0 || G.shieldT > 0 || G.boostT > 0;
+  if (!G.alive || G.eliminated || immune) return;
+
+  const now = performance.now();
+  for (const r of online.remotes.values()) {
+    if (!r.connected || r.eliminated || !r.alive) continue;
+    const decision = bumpDecision({
+      selfId: online.selfId,
+      otherId: r.id,
+      selfS: G.s,
+      otherS: r.distance,
+      selfLane: G.laneValue,
+      otherLane: r.laneValue,
+      selfY: G.y,
+      otherY: r.y,
+      immune,
+      alive: G.alive && !G.eliminated,
+      now,
+      cooldownUntil: online.bumpCooldowns.get(r.id) ?? 0,
+    });
+    if (!decision) continue;
+
+    online.bumpCooldowns.set(r.id, decision.cooldownUntil);
+    G.bumpT = decision.pushT;
+    G.bumpToLane = decision.toLane;
+    G.targetLane = decision.toLane;
+    G.bumpSlowT = decision.slowT;
+    r.bumpKick = -decision.dir * 0.45;
+    audio.bump();
+    shake(0.18);
+    showToast(`被 ${r.name} 挤了一下 · 当心机关`, 1.1);
+    break;
+  }
 }
 
 function updatePlaying(dt) {
@@ -1320,7 +1653,7 @@ function updatePlaying(dt) {
 
   // move to the next section — corners steer the runner automatically
   let guard = 0;
-  while (guard++ < 4) {
+  while (guard++ < 8) {
     const sec = world.sections[G.secIndex];
     if (!sec || G.s < sec.endS) break;
     G.secIndex++;
@@ -1352,10 +1685,13 @@ function updatePlaying(dt) {
 
   handleEntities();
   if (mode !== 'playing') return;
+  updateCrumble(time);
+  if (mode !== 'playing') return;
+  checkZone(G.s);
 
   // recycle old scenery and consumed entity records
   const removed = world.cleanup(G.s);
-  if (removed) G.secIndex -= removed;
+  if (removed) G.secIndex = Math.max(0, G.secIndex - removed);
   if (G.nextEntity > 500) {
     world.entities.splice(0, G.nextEntity);
     G.nextEntity = 0;
@@ -1395,9 +1731,47 @@ function sortedPlayers(room) {
   );
 }
 
+function handleArenaEvent(event) {
+  if (!event || event.id <= online.lastEventId) return;
+  online.lastEventId = event.id;
+  const li = document.createElement('li');
+  li.className = `arena-event-row${event.link ? ' is-link' : ''}`;
+  li.textContent = event.text;
+  arenaEventsEl.prepend(li);
+  while (arenaEventsEl.children.length > 4) arenaEventsEl.lastElementChild.remove();
+  if (event.link) {
+    audio.powerup();
+    showToast(event.text, 2.2);
+  }
+}
+
+function handleLinkEffect(effect) {
+  if (!effect || effect.at <= online.lastLinkEffectAt) return;
+  online.lastLinkEffectAt = effect.at;
+  if (effect.kind === 'coinRain') {
+    const n = world.spawnCoinRain(G.s, 24);
+    if (n > 0) showToast(`金币雨 · 前方出现 ${n} 枚金币`, 2);
+    audio.powerup();
+  } else if (effect.kind === 'rescue' && effect.targetId === online.selfId) {
+    G.coins += 5;
+    G.doubleT = DOUBLE_TIME;
+    showToast('收到同事补给 · +5 金币与金币翻倍', 2.2);
+    audio.powerup();
+  }
+}
+
 function updateArenaHud(room) {
   arenaTimerEl.textContent = fmtClock(getArenaElapsedSeconds());
+  arenaRuleLivesEl.textContent = `每人 ${room.maxLives ?? ARENA_LIVES} 条命`;
   const me = room.players.find((p) => p.id === online.selfId);
+  const cd = Math.max(0, online.linkCooldownUntil - Date.now());
+  const linkReady = room.status === 'racing' && !online.busy && online.client?.connected;
+  arenaLinkBtn.disabled = !linkReady || cd > 0;
+  arenaRescueBtn.disabled = !linkReady || cd > 0;
+  arenaLinkBtn.textContent =
+    cd > 0 && online.linkCooldownKind === 'coinRain' ? `金币雨 ${Math.ceil(cd / 1000)}s` : '金币雨';
+  arenaRescueBtn.textContent =
+    cd > 0 && online.linkCooldownKind === 'rescue' ? `补给 ${Math.ceil(cd / 1000)}s` : '落后补给';
   arenaMyCoinsEl.textContent = fmt(me?.coins ?? 0);
   if (mode === 'playing') arenaOutEl.classList.toggle('hidden', !(me?.eliminated || G.eliminated));
 
@@ -1494,10 +1868,17 @@ function prepareArenaRound(room) {
   online.lastCountdown = null;
   online.lastProgressSent = 0;
   online.busy = false;
+  online.lastEventId = 0;
+  online.lastLinkEffectAt = 0;
+  online.linkCooldownUntil = 0;
+  online.lastZoneEvent = -1;
+  arenaEventsEl.replaceChildren();
   arenaElapsed = 0;
   clearSpectate();
   const me = room.players.find((p) => p.id === online.selfId);
   resetRunState(room.seed, me?.lane ?? 0);
+  G.lives = room.maxLives ?? ARENA_LIVES;
+  online.bumpCooldowns.clear();
   if (me) runner.setColors(paletteFor(me.color));
   prepareRemoteRunners(room);
   updateRemoteStates(room);
@@ -1542,6 +1923,7 @@ function beginArenaRound(room) {
   hintTimer = setTimeout(() => hintEl.classList.add('fade'), 7000);
   audio.ensure();
   audio.start();
+  audio.setMusicMode('play');
   arenaElapsed = getArenaElapsedSeconds();
   updateArenaHud(room);
 }
@@ -1561,6 +1943,7 @@ function finishArenaRound(room) {
   remoteLabels.classList.add('hidden');
   renderArenaResults(room);
   arenaResultScreen.classList.remove('hidden');
+  audio.setMusicMode('results');
   if (first) audio.record();
 }
 
@@ -1570,6 +1953,11 @@ function handleIncomingRoom(room) {
   online.busy = false;
   online.lanUrls = Array.isArray(online.client?.lanUrls) ? [...online.client.lanUrls] : online.lanUrls;
   online.lastRoomCode = room.code;
+
+  if (room.status === 'racing') {
+    for (const event of room.events || []) handleArenaEvent(event);
+    handleLinkEffect(room.linkEffect);
+  }
 
   if (room.status === 'lobby') {
     if (mode !== 'lobby') return;
@@ -1643,6 +2031,7 @@ function prepareRemoteRunners(room) {
       y: p.y,
       offset: 0,
       desiredOffset: 0,
+      bumpKick: 0,
       heading: 0,
       sliding: p.sliding,
       alive: p.alive,
@@ -1746,7 +2135,10 @@ function updateRemoteRunners(dt, moving) {
   const firstS = world.sections[0]?.startS ?? 0;
   const tailS = world.tail?.s ?? 0;
   for (const r of online.remotes.values()) {
-    r.offset += (r.desiredOffset - r.offset) * (1 - Math.exp(-dt * 10));
+    r.bumpKick *= Math.exp(-dt * 8);
+    if (Math.abs(r.bumpKick) < 0.001) r.bumpKick = 0;
+    const targetOffset = r.desiredOffset + r.bumpKick;
+    r.offset += (targetOffset - r.offset) * (1 - Math.exp(-dt * 14));
     const inGeneratedTrack = r.distance >= firstS && r.distance <= tailS - 10;
     r.runner.root.visible = inGeneratedTrack;
     if (!inGeneratedTrack) {
@@ -1830,6 +2222,7 @@ function updateArenaPlaying(dt) {
     const removed = world.cleanup(watched.s);
     if (removed) G.secIndex = Math.max(0, G.secIndex - removed);
     runner.root.visible = false;
+    checkZone(watched.s);
     updateHud();
     const stamp = performance.now();
     if (stamp - online.lastProgressSent >= 120) {
@@ -1859,6 +2252,7 @@ function updateArenaPlaying(dt) {
   if (G.alive && !G.eliminated) {
     // Individual progress: every runner integrates its own distance locally.
     G.s += G.speed * dt;
+    applyBumpInteraction(dt);
 
     if (!G.grounded) {
       G.vy -= GRAVITY * dt;
@@ -1877,6 +2271,9 @@ function updateArenaPlaying(dt) {
     tickTimers(dt);
     handleEntities();
     if (mode !== 'playing') return;
+    updateCrumble(arenaElapsed);
+    if (mode !== 'playing') return;
+    checkZone(G.s);
   } else {
     // Stunned runners do not advance their own distance, but power-up timers
     // and streak decay should still elapse normally.
@@ -1894,11 +2291,11 @@ function updateArenaPlaying(dt) {
   const sec = world.sections[G.secIndex];
   if (!sec) return;
 
-  G.laneValue = damp(G.laneValue, G.targetLane, 18, dt);
+  G.laneValue = damp(G.laneValue, G.targetLane, G.bumpT > 0 ? 28 : 18, dt);
   if (Math.abs(G.laneValue - G.targetLane) < 0.003) G.laneValue = G.targetLane;
 
   const removed = world.cleanup(G.s);
-  if (removed) G.secIndex -= removed;
+  if (removed) G.secIndex = Math.max(0, G.secIndex - removed);
   if (G.nextEntity > 500) {
     world.entities.splice(0, G.nextEntity);
     G.nextEntity = 0;
@@ -1961,6 +2358,8 @@ function updateCamera(dt) {
   const viewS = watched ? watched.s : G.s;
   const viewLane = watched ? watched.lane : G.laneValue;
   const viewSpeed = watched ? watched.speed : G.speed;
+  applyTheme(viewS);
+  audio.setMusicSpeed(viewSpeed, G.boostT > 0);
 
   // a warm pool of light from the nearest brazier follows the viewed runner
   let nearestTorch = Infinity;
@@ -1993,6 +2392,10 @@ function updateCamera(dt) {
   }
 
   if (mode === 'paused' || mode === 'gameover' || mode === 'results') return;
+
+  audio.setMusicMode(
+    online.spectate.active ? 'spectate' : G.boostT > 0 ? 'boost' : 'play',
+  );
 
   if (!world.sectionAt(viewS)) return;
 
@@ -2049,9 +2452,11 @@ function togglePause() {
   if (mode === 'playing') {
     mode = 'paused';
     pauseScreen.classList.remove('hidden');
+    audio.setMusicMode('spectate');
   } else if (mode === 'paused') {
     mode = 'playing';
     pauseScreen.classList.add('hidden');
+    audio.setMusicMode('play');
   }
 }
 
@@ -2235,6 +2640,20 @@ spectateNextBtn.addEventListener('click', (e) => {
   e.currentTarget.blur();
   cycleSpectate(1);
 });
+arenaLinkBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  requestLink('coinRain');
+});
+arenaRescueBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  requestLink('rescue');
+});
+lobbyLivesOptions.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-lives]');
+  if (!btn) return;
+  btn.blur();
+  requestSetLives(Number(btn.dataset.lives));
+});
 copyInviteBtn.addEventListener('click', async (e) => {
   e.currentTarget.blur();
   let copied = false;
@@ -2379,6 +2798,16 @@ window.__templeDash = {
   giveBoost() {
     collectPowerup({ kind: 'powerup', power: 'boost', collected: false, mesh: { visible: true } });
   },
+  /** Debug/test hook: grant any power-up without hunting a pickup. */
+  givePower(type) {
+    collectPowerup({ kind: 'powerup', power: type, collected: false, mesh: { visible: true } });
+  },
+  get zone() {
+    return themeAtDistance(G.s).name;
+  },
+  get audio() {
+    return audio;
+  },
   get arena() {
     const room = online.room;
     return {
@@ -2393,6 +2822,9 @@ window.__templeDash = {
       eliminated: G.eliminated,
       boostT: G.boostT,
       invuln: G.invuln,
+      bumpT: G.bumpT,
+      bumpToLane: G.bumpToLane,
+      bumpSlowT: G.bumpSlowT,
       spectating: online.spectate.active,
       spectateTargetId: online.spectate.targetId,
       spectateTargetName: spectateNameEl.textContent,
@@ -2419,6 +2851,7 @@ window.__templeDash = {
         distanceTarget: r.distanceTarget,
         lane: r.laneTarget,
         offset: r.offset,
+        bumpKick: r.bumpKick,
         alive: r.alive,
         lives: r.lives,
         eliminated: r.eliminated,

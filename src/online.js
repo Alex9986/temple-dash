@@ -54,6 +54,7 @@ export class LanClient {
     this.onError = null;
     this.onClose = null;
     this.onOpen = null;
+    this.onEvent = null;
   }
 
   connect() {
@@ -125,8 +126,12 @@ export class LanClient {
     this.send({ type: 'ping', t0: Date.now() });
   }
 
-  create(name) {
-    return this.send({ type: 'create', name });
+  create(name, maxLives = null) {
+    return this.send({ type: 'create', name, maxLives });
+  }
+
+  setLives(maxLives) {
+    return this.send({ type: 'setLives', maxLives });
   }
 
   join(code, name) {
@@ -147,6 +152,14 @@ export class LanClient {
 
   sendProgress(state) {
     return this.send({ type: 'progress', ...state });
+  }
+
+  sendEvent(kind, detail = '') {
+    return this.send({ type: 'event', kind, detail });
+  }
+
+  sendLink(kind) {
+    return this.send({ type: 'link', kind });
   }
 
   /** Best-estimate current server wall-clock time in ms. */
@@ -197,6 +210,11 @@ export class LanClient {
       this.room = msg.room;
       this.lanUrls = Array.isArray(msg.lanUrls) ? msg.lanUrls : [];
       this.onRoom?.(msg.room);
+      return;
+    }
+
+    if (msg.type === 'event' && msg.event) {
+      this.onEvent?.(msg.event);
       return;
     }
 

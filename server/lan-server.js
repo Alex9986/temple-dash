@@ -5,10 +5,18 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { BOOST_TIME } from '../src/config.js';
+import { ARENA_LIVES, ARENA_LIFE_OPTIONS, BOOST_TIME, NEAR_MISS_COINS } from '../src/config.js';
+import {
+  ARENA_EVENT_KINDS,
+  LINK_KINDS,
+  LINK_COOLDOWNS,
+  THEME_LENGTH,
+  arenaEventText,
+} from '../src/mechanics.js';
 
 export const MAX_PLAYERS = 8;
-export const PLAYER_LIVES = 2;
+export const PLAYER_LIVES = ARENA_LIVES;
+export const ALLOWED_LIVES = ARENA_LIFE_OPTIONS;
 export const DEFAULT_PORT = 3000;
 export const DEFAULT_COUNTDOWN_MS = 3_000;
 
@@ -172,6 +180,27 @@ export async function startLanServer(options = {}) {
     return room && player ? { room, player } : null;
   }
 
+  function emitEvent(room, player, kind, detail = '') {
+    if (!ARENA_EVENT_KINDS.has(kind)) return null;
+    const text = arenaEventText(kind, player.name, detail);
+    if (!text) return null;
+    const event = {
+      id: ++room.eventSeq,
+      kind,
+      text,
+      playerId: player.id,
+      name: player.name,
+      at: Date.now(),
+      link: LINK_KINDS.has(kind),
+    };
+    room.events.push(event);
+    if (room.events.length > 8) room.events.splice(0, room.events.length - 8);
+    for (const p of room.players.values()) {
+      if (p.connected && p.ws) send(p.ws, { type: 'event', event });
+    }
+    return event;
+  }
+
   function snapshot(room) {
     const now = Date.now();
     let elapsedMs = 0;
@@ -208,8 +237,10 @@ export async function startLanServer(options = {}) {
         endedAt: room.endedAt,
         elapsedMs,
         countdownMs: room.countdownMs,
-        maxLives: PLAYER_LIVES,
+        maxLives: room.maxLives,
         round: room.round,
+        events: room.events.slice(-8),
+        linkEffect: room.linkEffect && room.linkEffect.until > now ? room.linkEffect : null,
         players,
       },
     };
@@ -243,13 +274,14 @@ export async function startLanServer(options = {}) {
       ws,
       coins: 0,
       distance: 0,
-      lives: PLAYER_LIVES,
+      lives: room.maxLives,
       eliminated: false,
       lane: 0,
       y: 0,
       sliding: false,
       alive: true,
       boost: 0,
+      lastEventAt: 0,
     };
     room.players.set(id, player);
     if (!room.hostId) room.hostId = id;
@@ -258,10 +290,10 @@ export async function startLanServer(options = {}) {
     return player;
   }
 
-  function resetPlayerForRound(player, index) {
+  function resetPlayerForRound(player, index, maxLives) {
     player.coins = 0;
     player.distance = 0;
-    player.lives = PLAYER_LIVES;
+    player.lives = maxLives;
     player.eliminated = false;
     player.alive = true;
     player.lane = START_LANES[index % START_LANES.length];
@@ -287,8 +319,14 @@ export async function startLanServer(options = {}) {
     room.startAt = now + room.countdownMs;
     room.endedAt = null;
     room.lastBroadcastAt = 0;
+    room.events = [];
+    room.linkEffect = null;
+    room.lastLinkAt = 0;
     let index = 0;
-    for (const player of room.players.values()) resetPlayerForRound(player, index++);
+    for (const player of room.players.values()) {
+      resetPlayerForRound(player, index++, room.maxLives);
+      player.lastEventAt = 0;
+    }
     broadcastRoom(room);
     return null;
   }
@@ -371,8 +409,13 @@ export async function startLanServer(options = {}) {
         startAt: null,
         endedAt: null,
         countdownMs,
+        maxLives: ALLOWED_LIVES.includes(msg.maxLives) ? msg.maxLives : PLAYER_LIVES,
         round: 0,
         lastBroadcastAt: 0,
+        eventSeq: 0,
+        events: [],
+        linkEffect: null,
+        lastLinkAt: 0,
         createdAt: Date.now(),
         players: new Map(),
       };
@@ -411,6 +454,17 @@ export async function startLanServer(options = {}) {
     }
     const { room, player } = session;
 
+    if (msg.type === 'setLives') {
+      if (room.hostId !== player.id) return sendError(ws, 'NOT_HOST', '只有房主可以调整生命数');
+      if (room.status !== 'lobby') return sendError(ws, 'BAD_STATE', '本局已开始，下一局前才能调整生命数');
+      if (!ALLOWED_LIVES.includes(msg.maxLives)) return sendError(ws, 'BAD_LIVES', '生命数只能是 2 / 3 / 5 / 10');
+      if (room.maxLives === msg.maxLives) return;
+      room.maxLives = msg.maxLives;
+      for (const p of room.players.values()) p.lives = room.maxLives;
+      broadcastRoom(room);
+      return;
+    }
+
     if (msg.type === 'start') {
       if (room.hostId !== player.id) return sendError(ws, 'NOT_HOST', '只有房主可以开始');
       if (room.status !== 'lobby') return sendError(ws, 'BAD_STATE', '本局已经开始了');
@@ -441,8 +495,9 @@ export async function startLanServer(options = {}) {
         player.boost = Math.round(Math.max(0, Math.min(BOOST_TIME, msg.boost)) * 100) / 100;
       }
       // Lives only ever go down within a round, no matter what a client sends.
+      const prevLives = player.lives;
       if (Number.isFinite(msg.lives)) {
-        player.lives = Math.min(player.lives, clampInt(msg.lives, 0, PLAYER_LIVES, player.lives));
+        player.lives = Math.min(player.lives, clampInt(msg.lives, 0, room.maxLives, player.lives));
       }
       if (player.lives === 0 || msg.eliminated === true) {
         player.eliminated = true;
@@ -450,7 +505,50 @@ export async function startLanServer(options = {}) {
         player.alive = false;
       }
       if (player.eliminated) player.alive = false;
+      if (player.lives < prevLives) {
+        emitEvent(room, player, player.eliminated ? 'out' : 'hit');
+      }
       maybeFinishRound(room);
+      return;
+    }
+
+    if (msg.type === 'event') {
+      if (room.status !== 'racing' || !player.connected) return;
+      if (!ARENA_EVENT_KINDS.has(msg.kind) || LINK_KINDS.has(msg.kind)) {
+        return sendError(ws, 'BAD_KIND', '未知事件类型');
+      }
+      const now = Date.now();
+      if (now - player.lastEventAt < 700) return;
+      player.lastEventAt = now;
+      const detail = typeof msg.detail === 'string' ? msg.detail.slice(0, 16) : '';
+      emitEvent(room, player, msg.kind, detail);
+      return;
+    }
+
+    if (msg.type === 'link') {
+      if (room.status !== 'racing' || !player.connected) {
+        return sendError(ws, 'BAD_STATE', '本局进行中才能使用联动道具');
+      }
+      if (!LINK_KINDS.has(msg.kind)) return sendError(ws, 'BAD_KIND', '未知联动道具');
+      const now = Date.now();
+      const cooldown = LINK_COOLDOWNS[msg.kind] ?? 12_000;
+      if (now - room.lastLinkAt < cooldown) {
+        return sendError(ws, 'LINK_COOLDOWN', '联动道具冷却中，请稍后再试');
+      }
+      if (msg.kind === 'coinRain') {
+        room.lastLinkAt = now;
+        room.linkEffect = { kind: 'coinRain', at: now, until: now + 8000 };
+        emitEvent(room, player, 'coinRain');
+        broadcastRoom(room);
+        return;
+      }
+      const targets = connectedPlayers(room).filter((p) => !p.eliminated && p.id !== player.id);
+      if (targets.length === 0) return sendError(ws, 'NO_TARGET', '当前没有可补给的同事');
+      targets.sort((a, b) => a.coins - b.coins || a.distance - b.distance);
+      room.lastLinkAt = now;
+      room.linkEffect = { kind: 'rescue', at: now, until: now + 4000, targetId: targets[0].id };
+      emitEvent(room, player, 'rescue');
+      broadcastRoom(room);
       return;
     }
 
@@ -508,7 +606,11 @@ export async function startLanServer(options = {}) {
         countdownMs,
         maxPlayers: MAX_PLAYERS,
         maxLives: PLAYER_LIVES,
+        lifeOptions: ALLOWED_LIVES,
         boostSeconds: BOOST_TIME,
+        nearMissCoins: NEAR_MISS_COINS,
+        themeLength: THEME_LENGTH,
+        linkCooldowns: LINK_COOLDOWNS,
       });
     }
     serveStatic(req, res).catch((error) => {

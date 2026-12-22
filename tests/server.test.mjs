@@ -243,6 +243,75 @@ test('LAN server runs an endless arena with individual progress, coins, two live
   }
 });
 
+test('room-wide events and linked power-ups are broadcast and rate-limited', async () => {
+  const server = await startLanServer({
+    host: '127.0.0.1',
+    port: 0,
+    countdownMs: 60,
+    tickMs: 10,
+    broadcastMs: 15,
+    logger: null,
+  });
+  const wsUrl = `ws://127.0.0.1:${server.port}/ws`;
+  const clients = [];
+  try {
+    const host = await TestClient.connect(wsUrl);
+    const guest = await TestClient.connect(wsUrl);
+    clients.push(host, guest);
+    host.send({ type: 'create', name: '阿古' });
+    const hostWelcome = await host.next((m) => m.type === 'welcome');
+    const lobby = await host.next(isRoom((r) => r.players.length === 1));
+    const code = lobby.room.code;
+    guest.send({ type: 'join', name: '小满', code });
+    const guestWelcome = await guest.next((m) => m.type === 'welcome');
+    await host.next(isRoom((r) => r.players.length === 2));
+    host.send({ type: 'start' });
+    await host.next(isRoom((r) => r.status === 'racing'));
+    await guest.next(isRoom((r) => r.status === 'racing'));
+
+    // Losing a life emits a server-authoritative room event.
+    host.send({ type: 'progress', coins: 1, distance: 12, lives: 1, alive: false });
+    const hit = await guest.next((m) => m.type === 'event' && m.event.kind === 'hit');
+    assert.match(hit.event.text, /阿古/);
+    assert.equal(hit.event.playerId, hostWelcome.selfId);
+
+    // Client-declared events are validated and rate-limited per player.
+    guest.send({ type: 'event', kind: 'boost' });
+    const boost = await host.next((m) => m.type === 'event' && m.event.kind === 'boost');
+    assert.match(boost.event.text, /小满/);
+    guest.send({ type: 'event', kind: 'magnet' });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(server.rooms.get(code).events.some((e) => e.kind === 'magnet'), false);
+    guest.send({ type: 'event', kind: 'forged' });
+    assert.equal((await guest.next((m) => m.type === 'error')).code, 'BAD_KIND');
+
+    // Linked power-up: coin rain reaches everyone and is subject to a cooldown.
+    host.send({ type: 'link', kind: 'coinRain' });
+    const rain = await guest.next((m) => m.type === 'event' && m.event.kind === 'coinRain');
+    assert.equal(rain.event.link, true);
+    assert.match(rain.event.text, /金币雨/);
+    const withEffect = await guest.next(isRoom((r) => r.linkEffect?.kind === 'coinRain'));
+    assert.equal(withEffect.room.linkEffect.until > withEffect.now, true);
+    host.send({ type: 'link', kind: 'rescue' });
+    assert.equal((await host.next((m) => m.type === 'error')).code, 'LINK_COOLDOWN');
+
+    // Losing the final life emits an "out" event; rematch clears the feed.
+    host.send({ type: 'progress', coins: 1, distance: 12, lives: 0, eliminated: true, alive: false });
+    const out = await guest.next((m) => m.type === 'event' && m.event.kind === 'out');
+    assert.match(out.event.text, /观战/);
+    guest.send({ type: 'progress', coins: 1, distance: 20, lives: 0, eliminated: true, alive: false });
+    await host.next(isRoom((r) => r.status === 'results'));
+    host.send({ type: 'rematch' });
+    const next = await host.next(isRoom((r) => r.status === 'countdown' && r.round === 2));
+    assert.deepEqual(next.room.events, []);
+    assert.equal(next.room.linkEffect, null);
+    assert.equal(guestWelcome.roomCode, code);
+  } finally {
+    for (const client of clients) client.close();
+    await server.close();
+  }
+});
+
 test('LAN server validates joins, enforces the 8-seat limit and transfers host', async () => {
   const server = await startLanServer({
     host: '127.0.0.1',
@@ -339,6 +408,60 @@ test('Leaving or disconnecting during a round forfeits that runner and can settl
     const results = await host.next(isRoom((r) => r.status === 'results'));
     assert.equal(results.room.players.find((p) => p.id === hostWelcome.selfId).coins, 8);
     assert.equal(results.room.players.find((p) => p.id === guestWelcome.selfId).coins, 0);
+  } finally {
+    for (const client of clients) client.close();
+    await server.close();
+  }
+});
+
+test('Host configures 2 / 3 / 5 / 10 lives before the round and it persists through rematch', async () => {
+  const server = await startLanServer({ host: '127.0.0.1', port: 0, countdownMs: 40, tickMs: 10, broadcastMs: 15, logger: null });
+  const wsUrl = `ws://127.0.0.1:${server.port}/ws`;
+  const clients = [];
+  try {
+    const info = await (await fetch(`http://127.0.0.1:${server.port}/api/info`)).json();
+    assert.deepEqual(info.lifeOptions, [2, 3, 5, 10]);
+    assert.equal(info.maxLives, 2);
+
+    const host = await TestClient.connect(wsUrl);
+    const guest = await TestClient.connect(wsUrl);
+    clients.push(host, guest);
+    host.send({ type: 'create', name: '房主', maxLives: 5 });
+    const hostWelcome = await host.next((m) => m.type === 'welcome');
+    const lobby = await host.next(isRoom((r) => r.players.length === 1));
+    assert.equal(lobby.room.maxLives, 5);
+    assert.equal(lobby.room.players[0].lives, 5);
+
+    guest.send({ type: 'join', name: '同事', code: lobby.room.code });
+    const guestWelcome = await guest.next((m) => m.type === 'welcome');
+    const joined = await guest.next(isRoom((r) => r.players.length === 2));
+    assert.ok(joined.room.players.every((p) => p.lives === 5));
+
+    guest.send({ type: 'setLives', maxLives: 10 });
+    await guest.next((m) => m.type === 'error' && m.code === 'NOT_HOST');
+    host.send({ type: 'setLives', maxLives: 999 });
+    await host.next((m) => m.type === 'error' && m.code === 'BAD_LIVES');
+    host.send({ type: 'setLives', maxLives: 10 });
+    const updated = await guest.next(isRoom((r) => r.maxLives === 10));
+    assert.ok(updated.room.players.every((p) => p.lives === 10));
+
+    host.send({ type: 'start' });
+    const racing = await host.next(isRoom((r) => r.status === 'racing'));
+    assert.ok(racing.room.players.every((p) => p.lives === 10));
+
+    host.send({ type: 'progress', coins: 1, distance: 10, lives: 6, alive: true });
+    const hit = await guest.next(isRoom((r) => r.players.some((p) => p.id === hostWelcome.selfId && p.lives === 6)));
+    assert.equal(hit.room.players.find((p) => p.id === hostWelcome.selfId).eliminated, false);
+
+    host.send({ type: 'progress', coins: 1, distance: 10, lives: 0, eliminated: true, alive: false });
+    guest.send({ type: 'progress', coins: 2, distance: 12, lives: 0, eliminated: true, alive: false });
+    const results = await host.next(isRoom((r) => r.status === 'results'));
+    assert.equal(results.room.maxLives, 10);
+    assert.ok(results.room.players.every((p) => p.id === guestWelcome.selfId || p.lives === 0));
+
+    host.send({ type: 'rematch' });
+    const rematch = await host.next(isRoom((r) => r.status === 'countdown' && r.round === 2));
+    assert.ok(rematch.room.players.every((p) => p.lives === 10 && !p.eliminated && p.alive));
   } finally {
     for (const client of clients) client.close();
     await server.close();

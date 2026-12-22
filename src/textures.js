@@ -205,7 +205,41 @@ function _fbm3(x, y, z) {
   return v;
 }
 
-export function makeSkyTexture() {
+const SKY_PALETTES = {
+  dusk: {
+    top: [9, 23, 54],
+    mid: [64, 45, 86],
+    horizon: [232, 158, 102],
+    below: [20, 16, 24],
+    cloudLit: [255, 201, 150],
+    cloudShade: [137, 92, 115],
+    halo: [255, 206, 148],
+    lowCloud: [244, 174, 122],
+  },
+  night: {
+    top: [4, 10, 28],
+    mid: [22, 34, 66],
+    horizon: [68, 98, 146],
+    below: [8, 12, 22],
+    cloudLit: [136, 174, 218],
+    cloudShade: [34, 52, 86],
+    halo: [176, 214, 255],
+    lowCloud: [104, 146, 196],
+  },
+  volcano: {
+    top: [28, 10, 14],
+    mid: [92, 28, 24],
+    horizon: [240, 104, 54],
+    below: [22, 8, 8],
+    cloudLit: [255, 158, 96],
+    cloudShade: [112, 42, 38],
+    halo: [255, 176, 100],
+    lowCloud: [255, 128, 72],
+  },
+};
+
+export function makeSkyTexture(variant = 'dusk') {
+  const p = SKY_PALETTES[variant] || SKY_PALETTES.dusk;
   const W = 1024;
   const H = 512;
   const canvas = document.createElement('canvas');
@@ -215,12 +249,12 @@ export function makeSkyTexture() {
   const img = ctx.createImageData(W, H);
   const data = img.data;
 
-  const top = [9, 23, 54];
-  const mid = [64, 45, 86];
-  const horizon = [232, 158, 102];
-  const below = [20, 16, 24];
-  const cloudLit = [255, 201, 150];
-  const cloudShade = [137, 92, 115];
+  const top = p.top;
+  const mid = p.mid;
+  const horizon = p.horizon;
+  const below = p.below;
+  const cloudLit = p.cloudLit;
+  const cloudShade = p.cloudShade;
   // the baked sun halo shares this direction with the sprite used for bloom
   const sun = [0.3608, 0.1403, -0.922].map((n) => n * 1.002);
 
@@ -244,7 +278,7 @@ export function makeSkyTexture() {
       const sd = Math.max(0, dx * sun[0] + sinLat * sun[1] + dz * sun[2]);
       if (sd > 0.001) {
         const halo = Math.pow(sd, 12) * 0.62 + Math.pow(sd, 2.4) * 0.16;
-        col = _mixRgb(col, [255, 206, 148], Math.min(0.82, halo));
+        col = _mixRgb(col, p.halo, Math.min(0.82, halo));
       }
 
       // high, wispy cloud strata
@@ -253,7 +287,7 @@ export function makeSkyTexture() {
       cloud *= _smooth(0.012, 0.1, sinLat) * (1 - _smooth(0.3, 0.57, sinLat));
       if (cloud > 0.002) {
         let lit = _mixRgb(cloudLit, cloudShade, _smooth(0.03, 0.34, sinLat));
-        lit = _mixRgb(lit, [255, 236, 198], Math.pow(sd, 5) * 0.7);
+        lit = _mixRgb(lit, p.halo, Math.pow(sd, 5) * 0.7);
         col = _mixRgb(col, lit, cloud * 0.6);
       }
 
@@ -262,7 +296,7 @@ export function makeSkyTexture() {
       let lowCloud = _smooth(0.52, 0.72, n2);
       lowCloud *= _smooth(0.005, 0.05, sinLat) * (1 - _smooth(0.07, 0.19, sinLat));
       if (lowCloud > 0.002) {
-        col = _mixRgb(col, [244, 174, 122], lowCloud * 0.38);
+        col = _mixRgb(col, p.lowCloud, lowCloud * 0.38);
       }
 
       const i = (y * W + x) * 4;

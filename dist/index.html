@@ -13,8 +13,8 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23efb44c' stroke='%238a5a1d' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='15' fill='none' stroke='%23fff0c0' stroke-width='4'/%3E%3C/svg%3E"
     />
     <title>古庙狂奔 · Temple Dash</title>
-    <script type="module" crossorigin src="./assets/index-C8jxzgqH.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DYjctGp2.css">
+    <script type="module" crossorigin src="./assets/index-BSvIbHAm.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BqCkl2d0.css">
   </head>
   <body>
     <div id="app">
@@ -29,6 +29,7 @@
             <div id="scoreLabel" class="mini-label">分数 · SCORE</div>
             <div id="score" class="score-value">0</div>
             <div class="score-sub"><span id="distance">0</span> m</div>
+            <div id="zoneLabel" class="zone-label">黄昏神庙</div>
           </div>
 
           <div class="hud-center">
@@ -50,6 +51,15 @@
               </div>
               <div id="boostChip" class="power-chip boost hidden">
                 <span class="chip-title">疾风无敌</span><span id="boostTime" class="chip-time">4.0s</span>
+              </div>
+              <div id="doubleChip" class="power-chip double hidden">
+                <span class="chip-title">金币 ×2</span><span id="doubleTime" class="chip-time">10.0s</span>
+              </div>
+              <div id="jump2Chip" class="power-chip jump2 hidden">
+                <span class="chip-title">二段跳</span><span id="jump2Time" class="chip-time">10.0s</span>
+              </div>
+              <div id="slowmoChip" class="power-chip slowmo hidden">
+                <span class="chip-title">子弹时间</span><span id="slowmoTime" class="chip-time">2.5s</span>
               </div>
             </div>
           </div>
@@ -81,12 +91,17 @@
           </div>
           <div class="arena-me"><span>我的金币</span><b id="arenaMyCoins">0</b></div>
           <ol id="arenaRank" class="arena-rank"></ol>
-          <p class="arena-rule">每人 2 条命 · 出局可切换观战<br />没有终点 · 金币多者领先</p>
+          <ul id="arenaEvents" class="arena-events" aria-label="全房事件"></ul>
+          <p class="arena-rule"><span id="arenaRuleLives">每人 2 条命</span> · 出局可切换观战<br />贴近会挤开同事 · 没有终点 · 金币多者领先</p>
+          <div class="arena-links">
+            <button id="arenaLinkBtn" class="arena-link-btn" type="button">金币雨</button>
+            <button id="arenaRescueBtn" class="arena-link-btn" type="button">落后补给</button>
+          </div>
           <button id="arenaSideLeaveBtn" class="arena-leave" type="button">离开房间</button>
         </aside>
         <div id="arenaOut" class="arena-out hidden" role="status">
           <strong>你已出局</strong>
-          <span id="arenaOutText">两条命都用完了 · 观战中，等待其他同事</span>
+          <span id="arenaOutText">生命用完了 · 观战中，等待其他同事</span>
         </div>
 
         <div id="spectatorBar" class="spectator-bar hidden" role="status">
@@ -226,6 +241,16 @@
                 <button id="copyInviteBtn" class="btn arena small" type="button">复制链接</button>
               </div>
             </div>
+            <div class="lobby-lives">
+              <span class="mini-label">每人生命数</span>
+              <div id="lobbyLivesOptions" class="lobby-lives-options" role="group" aria-label="每人生命数">
+                <button class="lobby-life-btn" type="button" data-lives="2">2</button>
+                <button class="lobby-life-btn" type="button" data-lives="3">3</button>
+                <button class="lobby-life-btn" type="button" data-lives="5">5</button>
+                <button class="lobby-life-btn" type="button" data-lives="10">10</button>
+              </div>
+              <span class="lobby-lives-hint">仅房主可在开局前调整</span>
+            </div>
             <div class="lobby-players-head">
               <span>已入队 <b id="lobbyPlayerCount">1</b> / 8</span>
               <span>每人一台电脑 · 键盘操作</span>
@@ -239,7 +264,7 @@
               <p id="lobbyWaitHost" class="lobby-wait hidden">等房主开始，倒计时后会自动进入。</p>
             </div>
             <div class="lobby-footnote">
-              至少 2 人才能开始。各跑各的进度，能在路上看到彼此；每人 2 条命，全员出局后按金币数结算。
+              至少 2 人才能开始。各跑各的进度，能在路上看到彼此；贴近会挤开同事但不直接扣命，全员出局后按金币数结算。
             </div>
           </div>
         </div>
@@ -249,7 +274,7 @@
       <div id="arenaCountdown" class="arena-countdown hidden" aria-live="assertive">
         <div class="arena-countdown-eyebrow">金币竞技</div>
         <div id="arenaCountdownNum" class="arena-countdown-num">3</div>
-        <div class="arena-countdown-sub">各跑各的 · 两条命 · 看谁金币多</div>
+        <div class="arena-countdown-sub">各跑各的 · 贴近会挤开同事 · 看谁金币多</div>
       </div>
 
       <!-- ======================= PAUSE ======================= -->
@@ -309,7 +334,7 @@
             <b id="arenaTopCoins">0</b><small>枚</small>
           </div>
           <ol id="arenaResultList" class="arena-result-list"></ol>
-          <p class="arena-result-rule">金币多者获胜；金币相同则比距离。每人 2 条命，命用完即出局。</p>
+          <p class="arena-result-rule">金币多者获胜；金币相同则比距离。生命用完即出局。</p>
           <p id="arenaResultNotice" class="form-notice hidden" role="alert"></p>
           <div class="btn-stack">
             <button id="arenaRematchBtn" class="btn primary" type="button">

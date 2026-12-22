@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   LANE_WIDTH,
   ROAD_WIDTH,
+  CRUMBLE_LENGTH,
   clamp,
   speedAtDistance,
   normalizeAngle,
@@ -120,6 +121,36 @@ export class World {
         emissiveIntensity: 1.3,
         flatShading: true,
       }),
+      doubleGem: new THREE.MeshStandardMaterial({
+        color: '#d39aff',
+        roughness: 0.24,
+        metalness: 0.4,
+        emissive: '#6a28ad',
+        emissiveIntensity: 1.1,
+        flatShading: true,
+      }),
+      jumpGem: new THREE.MeshStandardMaterial({
+        color: '#8df2b4',
+        roughness: 0.28,
+        metalness: 0.35,
+        emissive: '#1a7a46',
+        emissiveIntensity: 1.0,
+        flatShading: true,
+      }),
+      slowGem: new THREE.MeshStandardMaterial({
+        color: '#86e6ff',
+        roughness: 0.2,
+        metalness: 0.4,
+        emissive: '#186a8c',
+        emissiveIntensity: 1.1,
+        flatShading: true,
+      }),
+      crumbleSlab: new THREE.MeshStandardMaterial({
+        color: '#9b805d',
+        roughness: 0.94,
+        flatShading: true,
+      }),
+      crumbleCrack: new THREE.MeshBasicMaterial({ color: '#ffb057' }),
       grass: new THREE.MeshStandardMaterial({
         color: '#ffffff',
         roughness: 1,
@@ -959,6 +990,36 @@ export class World {
       }
       swingPivot = pivot;
       swingInfo = { L, amp, freq, phase };
+    } else if (type === 'crumble') {
+      // Fragile stone slabs: step on one and it collapses after a short delay.
+      // Jump across or switch to a solid lane before it gives way.
+      const slabs = [];
+      for (const lane of lanes) {
+        const slab = this._box(
+          group,
+          this.mats.crumbleSlab,
+          LANE_WIDTH - 0.24,
+          0.18,
+          CRUMBLE_LENGTH,
+          lane * LANE_WIDTH,
+          0.09,
+          -CRUMBLE_LENGTH / 2,
+        );
+        slab.receiveShadow = true;
+        const crack = this._box(
+          group,
+          this.mats.crumbleCrack,
+          0.08,
+          0.02,
+          CRUMBLE_LENGTH - 0.7,
+          lane * LANE_WIDTH,
+          0.19,
+          -CRUMBLE_LENGTH / 2,
+        );
+        crack.rotation.y = 0.05;
+        slabs.push({ lane, mesh: slab, crack });
+      }
+      group.userData.crumbleSlabs = slabs;
     } else {
       // 'block' — one broken guardian stump for EVERY blocked lane.
       // (Previously multi-lane blocks were drawn as a single stump between
@@ -1009,6 +1070,12 @@ export class World {
       e.swing = swingInfo;
       swingPivot.rotation.z = swingInfo.amp * Math.sin(swingInfo.phase);
     }
+    if (type === 'crumble') {
+      e.endS = sec.startS + d + CRUMBLE_LENGTH;
+      e.crumbleSlabs = group.userData.crumbleSlabs;
+      e.triggered = false;
+      e.triggerAt = 0;
+    }
     list.push(e);
     return e;
   }
@@ -1044,6 +1111,44 @@ export class World {
         trail.rotation.x = Math.PI / 2;
         group.add(trail);
       }
+    } else if (type === 'double') {
+      // Twin diamond coins for ×2 gold.
+      const a = new THREE.Mesh(this.geos.ico, this.mats.doubleGem);
+      a.scale.set(0.28, 0.36, 0.28);
+      a.position.x = -0.18;
+      const b = new THREE.Mesh(this.geos.ico, this.mats.doubleGem);
+      b.scale.set(0.28, 0.36, 0.28);
+      b.position.x = 0.18;
+      group.add(a, b);
+      const ring = new THREE.Mesh(this.geos.torus, this.mats.doubleGem);
+      ring.scale.setScalar(1.2);
+      ring.rotation.x = Math.PI / 2;
+      group.add(ring);
+    } else if (type === 'jump2') {
+      // Upward spring chevrons for double jump.
+      const core = new THREE.Mesh(this.geos.ico, this.mats.jumpGem);
+      core.scale.set(0.3, 0.3, 0.3);
+      group.add(core);
+      for (const k of [0, 1]) {
+        const arrow = new THREE.Mesh(this.geos.cone, this.mats.jumpGem);
+        arrow.scale.set(0.2, 0.34, 0.2);
+        arrow.position.set(0, -0.1 + k * 0.36, 0);
+        group.add(arrow);
+      }
+    } else if (type === 'slowmo') {
+      // Hourglass-like crystal for bullet time.
+      const top = new THREE.Mesh(this.geos.cone, this.mats.slowGem);
+      top.scale.set(0.32, 0.42, 0.32);
+      top.position.y = 0.2;
+      top.rotation.x = Math.PI;
+      const bottom = new THREE.Mesh(this.geos.cone, this.mats.slowGem);
+      bottom.scale.set(0.32, 0.42, 0.32);
+      bottom.position.y = -0.2;
+      group.add(top, bottom);
+      const ring = new THREE.Mesh(this.geos.torus, this.mats.slowGem);
+      ring.scale.setScalar(1.2);
+      ring.rotation.x = Math.PI / 2;
+      group.add(ring);
     } else {
       const gem = new THREE.Mesh(this.geos.ico, this.mats.shieldGem);
       gem.scale.set(0.33, 0.4, 0.33);
@@ -1085,13 +1190,13 @@ export class World {
       }
       const r = this._rng();
 
-      if (r < 0.24) {
+      if (r < 0.20) {
         // single-lane coin streak
         const lane = this.pick(ALL_LANES);
         const n = this.randInt(5, 8);
         for (let i = 0; i < n; i++) this._coin(sec, cursor + i * 2.25, lane, 1.05, list);
         cursor += n * 2.25 + this.rand(1.5, 4);
-      } else if (r < 0.36) {
+      } else if (r < 0.30) {
         // full-width coin wave
         const n = this.randInt(3, 5);
         for (let i = 0; i < n; i++) {
@@ -1100,7 +1205,7 @@ export class World {
           }
         }
         cursor += n * 2.3 + this.rand(2, 5);
-      } else if (r < 0.43) {
+      } else if (r < 0.36) {
         // low log — jump it (arc of coins shows the line)
         const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'low', [lane], list);
@@ -1111,8 +1216,8 @@ export class World {
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.47) {
-        // spike trap — jump over it (new in v4)
+      } else if (r < 0.41) {
+        // spike trap — jump over it
         const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'spikes', [lane], list);
         if (this._rng() < 0.55) {
@@ -1122,20 +1227,20 @@ export class World {
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.54) {
+      } else if (r < 0.47) {
         // hanging beam — slide under
         const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'high', [lane], list);
         for (let k = -1; k <= 1; k++) this._coin(sec, cursor + k * 1.9, lane, 0.75, list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.62) {
+      } else if (r < 0.53) {
         // broken guardian — change lane
         const lane = this.pick(ALL_LANES);
         this._obstacle(sec, cursor, 'block', [lane], list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.65) {
+      } else if (r < 0.57) {
         // two guardians, one lane left
         const free = this.pick(ALL_LANES);
         const lanes = ALL_LANES.filter((l) => l !== free);
@@ -1143,7 +1248,7 @@ export class World {
         for (let k = 0; k < 3; k++) this._coin(sec, cursor - 1 + k * 2.2, free, 1.05, list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.70) {
+      } else if (r < 0.62) {
         // full-width floor trap: a low log or a spike strip — jump
         const fullType = this._rng() < 0.45 ? 'spikes' : 'low';
         this._obstacle(sec, cursor, fullType, ALL_LANES, list);
@@ -1152,7 +1257,7 @@ export class World {
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.75) {
+      } else if (r < 0.66) {
         // full-width beam — slide
         this._obstacle(sec, cursor, 'high', ALL_LANES, list);
         for (let k = -1; k <= 1; k++) {
@@ -1162,15 +1267,51 @@ export class World {
         }
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.83) {
-        // swinging spiked mace — time your lane (new in v4)
+      } else if (r < 0.72) {
+        // swinging spiked mace — time your lane
         this._obstacle(sec, cursor, 'swing', ALL_LANES, list);
         lastHazard = cursor;
         cursor += 3;
-      } else if (r < 0.89 && sec.startS + cursor - lastPower > 200) {
+      } else if (r < 0.76) {
+        // crumbling slab — keep moving or jump across
+        const lane = this.pick(ALL_LANES);
+        this._obstacle(sec, cursor, 'crumble', [lane], list);
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.79) {
+        // two crumbling slabs, one safe lane
+        const free = this.pick(ALL_LANES);
+        const lanes = ALL_LANES.filter((l) => l !== free);
+        this._obstacle(sec, cursor, 'crumble', lanes, list);
+        for (let k = 0; k < 3; k++) this._coin(sec, cursor - 1 + k * 2.6, free, 1.05, list);
+        lastHazard = cursor;
+        cursor += 3;
+      } else if (r < 0.83 && cursor + 11 < limit) {
+        // jump-then-slide combo gate: low bar followed by a high beam
+        const lanes = this._rng() < 0.5 ? ALL_LANES : [this.pick(ALL_LANES)];
+        this._obstacle(sec, cursor, 'low', lanes, list);
+        this._obstacle(sec, cursor + 11, 'high', lanes, list);
+        for (let k = 0; k < 4; k++) {
+          const lane = lanes[0] ?? 0;
+          this._coin(sec, cursor + 2 + k * 2.2, lane, 0.85 + (k % 2) * 0.3, list);
+        }
+        lastHazard = cursor + 11;
+        cursor += 14;
+      } else if (r < 0.90 && sec.startS + cursor - lastPower > 180) {
         const lane = this.pick(ALL_LANES);
         const roll = this._rng();
-        const type = roll < 0.34 ? 'magnet' : roll < 0.67 ? 'boost' : 'shield';
+        const type =
+          roll < 0.22
+            ? 'magnet'
+            : roll < 0.42
+              ? 'boost'
+              : roll < 0.58
+                ? 'shield'
+                : roll < 0.74
+                  ? 'double'
+                  : roll < 0.88
+                    ? 'jump2'
+                    : 'slowmo';
         this._powerup(sec, cursor, lane, type, list);
         lastPower = sec.startS + cursor;
         cursor += 3;
@@ -1181,6 +1322,24 @@ export class World {
 
     list.sort((a, b) => a.s - b.s);
     this.entities.push(...list);
+  }
+
+  /** Insert a burst of coins ahead of `s` without disturbing already-consumed entities. */
+  spawnCoinRain(s, count = 24) {
+    const start = s + 8;
+    const sec = this.sectionAt(start);
+    const base = clamp(start - sec.startS, 0, Math.max(0, sec.length - 28));
+    const list = [];
+    for (let i = 0; i < count; i++) {
+      const d = base + i * 1.05;
+      if (d > sec.length - 2.5) break;
+      this._coin(sec, d, this.pick(ALL_LANES), 1.05, list);
+    }
+    if (list.length === 0) return 0;
+    const at = this.entities.findIndex((e) => e.s > list[0].s);
+    if (at < 0) this.entities.push(...list);
+    else this.entities.splice(at, 0, ...list);
+    return list.length;
   }
 
   /** Flicker flames in all live sections. */

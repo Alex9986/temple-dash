@@ -17,9 +17,20 @@ export const SHIELD_TIME = 10;
 export const BOOST_TIME = 4;
 export const BOOST_MAX_MULTIPLIER = 1.85;
 
+// Extra power-ups and near-miss rewards.
+export const DOUBLE_TIME = 10;
+export const JUMP2_TIME = 10;
+export const SLOWMO_TIME = 2.5;
+export const SLOWMO_FACTOR = 0.62;
+export const NEAR_MISS_WINDOW = 1.6;
+export const NEAR_MISS_COINS = 2;
+export const CRUMBLE_DELAY = 0.5;
+export const CRUMBLE_LENGTH = 8;
+
 // LAN coin-arena tuning. Every client owns its own endless run; a hit costs
 // one life and freezes that player briefly before they rejoin at their own s.
 export const ARENA_LIVES = 2;
+export const ARENA_LIFE_OPTIONS = [2, 3, 5, 10];
 export const ARENA_DOWN_TIME = 1.5;
 export const ARENA_RESPAWN_INVULN = 1.5;
 

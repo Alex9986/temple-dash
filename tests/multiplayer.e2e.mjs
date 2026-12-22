@@ -654,6 +654,21 @@ try {
 
   // Leave the arena through the HUD and verify the original solo mode is clean.
   await host.page.waitForFunction(() => window.__templeDash.mode === 'playing', undefined, { timeout: 10_000 });
+
+  // -------- Room-wide events and linked power-ups --------
+  await host.page.click('#arenaLinkBtn');
+  await host.page.waitForFunction(
+    () => document.querySelector('#arenaEvents').textContent.includes('金币雨'),
+    undefined,
+    { timeout: 3_000 },
+  );
+  await guest.page.waitForFunction(
+    () => document.querySelector('#arenaEvents').textContent.includes('金币雨'),
+    undefined,
+    { timeout: 3_000 },
+  );
+  assert.equal(await host.page.isDisabled('#arenaRescueBtn'), true, 'linked power-ups share a cooldown');
+
   await host.page.click('#arenaSideLeaveBtn');
   await host.page.waitForFunction(
     () => window.__templeDash.mode === 'title' && window.__templeDash.arena.room === null && window.__templeDash.arena.connected === false,
@@ -672,8 +687,121 @@ try {
   assert.equal(await host.page.isHidden('#arenaOut'), true);
   assert.equal(await host.page.evaluate(() => document.body.classList.contains('arena-mode')), false);
 
+  // -------- Dynamic BGM and new power-ups --------
+  assert.equal(await host.page.evaluate(() => window.__templeDash.audio.musicMode), 'play');
+  assert.equal(await host.page.textContent('#zoneLabel'), '黄昏神庙');
+  await host.page.evaluate(() => {
+    window.__templeDash.state.invuln = 999;
+    window.__templeDash.givePower('double');
+    window.__templeDash.givePower('jump2');
+    window.__templeDash.givePower('slowmo');
+  });
+  await host.page.waitForSelector('#doubleChip:not(.hidden)', { timeout: 2_000 });
+  await host.page.waitForSelector('#jump2Chip:not(.hidden)', { timeout: 2_000 });
+  await host.page.waitForSelector('#slowmoChip:not(.hidden)', { timeout: 2_000 });
+  await host.page.evaluate(() => window.__templeDash.giveBoost());
+  await host.page.waitForFunction(
+    () => window.__templeDash.audio.musicMode === 'boost',
+    undefined,
+    { timeout: 2_000 },
+  );
+
+  // -------- Configurable lives (2/3/5/10) and shoulder-bump shove --------
+  const host2 = await makePlayer('host2');
+  const guest2 = await makePlayer('guest2');
+  await host2.page.goto(baseUrl, { waitUntil: 'commit', timeout: 60_000 });
+  await host2.page.waitForFunction(() => window.__templeDash?.mode === 'title', undefined, { timeout: 30_000 });
+  await host2.page.click('#arenaBtn');
+  await host2.page.waitForFunction(
+    () => document.querySelector('#lobbyConnectStatus').classList.contains('is-ready'),
+    undefined,
+    { timeout: 10_000 },
+  );
+  await host2.page.fill('#playerName', '大牛');
+  await host2.page.click('#createRoomBtn');
+  await host2.page.waitForSelector('#lobbyRoom:not(.hidden)', { timeout: 5_000 });
+  assert.equal(await host2.page.textContent('#lobbyRoundText'), '无终点 · 2 条命');
+  await host2.page.click('#lobbyLivesOptions button[data-lives="5"]');
+  await host2.page.waitForFunction(
+    () => document.querySelector('#lobbyRoundText').textContent === '无终点 · 5 条命',
+    undefined,
+    { timeout: 3_000 },
+  );
+  assert.equal(await host2.page.getAttribute('#lobbyLivesOptions button[data-lives="5"]', 'aria-pressed'), 'true');
+
+  const invite2 = await host2.page.inputValue('#inviteLink');
+  await guest2.page.goto(invite2, { waitUntil: 'commit', timeout: 60_000 });
+  await guest2.page.waitForFunction(() => window.__templeDash?.mode === 'lobby', undefined, { timeout: 30_000 });
+  await guest2.page.fill('#playerName', '二狗');
+  await guest2.page.click('#joinRoomBtn');
+  await guest2.page.waitForSelector('#lobbyRoom:not(.hidden)', { timeout: 5_000 });
+  await guest2.page.waitForFunction(
+    () => document.querySelector('#lobbyRoundText').textContent === '无终点 · 5 条命',
+    undefined,
+    { timeout: 3_000 },
+  );
+  assert.equal(await guest2.page.isDisabled('#lobbyLivesOptions button[data-lives="10"]'), true, 'only host changes lives');
+
+  await host2.page.click('#lobbyLivesOptions button[data-lives="10"]');
+  await guest2.page.waitForFunction(
+    () => document.querySelector('#lobbyRoundText').textContent === '无终点 · 10 条命',
+    undefined,
+    { timeout: 3_000 },
+  );
+  await host2.page.click('#startArenaBtn');
+  await Promise.all([
+    host2.page.waitForFunction(() => window.__templeDash.mode === 'countdown', undefined, { timeout: 4_000 }),
+    guest2.page.waitForFunction(() => window.__templeDash.mode === 'countdown', undefined, { timeout: 4_000 }),
+  ]);
+  // Start both runners on the same lane: the spawn buffer is clear of hazards
+  // for the first 24 m, so the opening metres give a clean shoulder-bump test.
+  await Promise.all([
+    host2.page.evaluate(() => {
+      window.__templeDash.state.targetLane = 0;
+      window.__templeDash.state.laneValue = 0;
+    }),
+    guest2.page.evaluate(() => {
+      window.__templeDash.state.targetLane = 0;
+      window.__templeDash.state.laneValue = 0;
+    }),
+  ]);
+  await Promise.all([
+    host2.page.waitForFunction(() => window.__templeDash.mode === 'playing', undefined, { timeout: 10_000 }),
+    guest2.page.waitForFunction(() => window.__templeDash.mode === 'playing', undefined, { timeout: 10_000 }),
+  ]);
+  await Promise.all([
+    host2.page.waitForFunction(
+      () => window.__templeDash.arena.bumpT > 0 || window.__templeDash.state.targetLane !== 0,
+      undefined,
+      { timeout: 3_000 },
+    ),
+    guest2.page.waitForFunction(
+      () => window.__templeDash.arena.bumpT > 0 || window.__templeDash.state.targetLane !== 0,
+      undefined,
+      { timeout: 3_000 },
+    ),
+  ]);
+  const afterBump = await Promise.all([
+    host2.page.evaluate(() => ({
+      arena: window.__templeDash.arena,
+      targetLane: window.__templeDash.state.targetLane,
+    })),
+    guest2.page.evaluate(() => ({
+      arena: window.__templeDash.arena,
+      targetLane: window.__templeDash.state.targetLane,
+    })),
+  ]);
+  assert.notEqual(afterBump[0].targetLane, 0, 'host was shoved off the centre lane');
+  assert.notEqual(afterBump[0].targetLane, afterBump[1].targetLane, 'bumps separate the two runners');
+  assert.equal(afterBump[0].arena.lives, 10, 'shoulder bump itself does not deduct a life');
+  assert.equal(afterBump[1].arena.lives, 10, 'shoulder bump itself does not deduct a life');
+  assert.equal(afterBump[0].arena.room.maxLives, 10);
+  assert.equal(await host2.page.textContent('#livesHearts'), '♥'.repeat(10));
+  assert.equal(await guest2.page.textContent('#livesHearts'), '♥'.repeat(10));
+  assert.match(await host2.page.textContent('#arenaPanel .arena-rule'), /每人 10 条命/);
+
   assert.deepEqual(problems, [], 'browser console/page errors');
-  console.log(`E2E PASS: room=${code}, two Chrome pages, independent progress, 2 lives, coin leaderboard, results, rematch`);
+  console.log(`E2E PASS: room=${code}, two Chrome pages, independent progress, 2 lives, coin leaderboard, results, rematch, BGM, events, link power-ups, 10-life room, shoulder bumps`);
   console.log(`screenshots: ${outputDir}`);
 } catch (error) {
   primaryError = error;
